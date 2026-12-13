@@ -10,7 +10,8 @@
 
 .EXAMPLE
     .\install.cmd -Target E:\work\order-api
-    .\install.cmd -Target E:\work\order-api -Repo mymikasa/gozero-agent-kit -Ref v2.0.0
+    .\install.cmd -Target E:\work\order-api -LocalOnly
+    .\install.cmd -Target E:\work\order-api -Repo mymikasa/gozero-agent-kit -Ref v2.0.0 -LocalOnly
     .\install.cmd -Target E:\work\order-api -Repo https://github.com/mymikasa/gozero-agent-kit.git -UpgradeSkills
     .\install.cmd -Target E:\work\order-api -Lang en -DryRun
 #>
@@ -31,6 +32,7 @@ param(
 
     [switch]$Force,
     [switch]$UpgradeSkills,
+    [switch]$LocalOnly,
     [switch]$DryRun
 )
 
@@ -136,9 +138,11 @@ try {
     elseif ($Force)     { Write-Host "  Mode       : Force (overwrite all managed kit files)" -ForegroundColor Yellow }
     else                { Write-Host "  Mode       : Safe (skip existing files)" }
     if ($DryRun)        { Write-Host "  DryRun     : ON (no files will be modified)" -ForegroundColor Cyan }
+    if ($LocalOnly)     { Write-Host "  Git Ignore : LocalOnly (adds installed paths to .git/info/exclude)" -ForegroundColor Cyan }
     Write-Host ""
 
     $stats = @{ Added = 0; Updated = 0; Skipped = 0 }
+    $excludeEntries = New-Object System.Collections.Generic.List[string]
 
     function Install-ManagedFile {
         param(
@@ -183,7 +187,10 @@ try {
             Write-Host "  [$action] $DstRelPath" -ForegroundColor $color
         }
 
-        if ($exists) { $stats.Updated++ } else { $stats.Added++ }
+        if ($exists) { $stats.Updated++ } else {
+            $stats.Added++
+            $excludeEntries.Add(($DstRelPath -replace '\\', '/'))
+        }
     }
 
     # 1. Constitution (shared standard)
@@ -229,6 +236,60 @@ try {
             $text = $text -replace '(?m)^APP_NAME\s*\?=\s*app$', "APP_NAME      ?= $AppName"
         }
         return $text
+    }
+
+    # Optional: hide newly installed files locally via .git/info/exclude (never touches .gitignore)
+    if ($LocalOnly) {
+        $excludePath = ''
+        if (Test-Path -LiteralPath (Join-Path $TargetRoot '.git')) {
+            if (Get-Command git -ErrorAction SilentlyContinue) {
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    $gitExcludeRel = & git -C $TargetRoot rev-parse --git-path info/exclude 2>$null
+                    if ($LASTEXITCODE -eq 0 -and $gitExcludeRel) {
+                        $excludePath = if ([System.IO.Path]::IsPathRooted($gitExcludeRel)) { $gitExcludeRel } else { Join-Path $TargetRoot $gitExcludeRel }
+                    }
+                } finally {
+                    $ErrorActionPreference = $prevEap
+                }
+            }
+            if (-not $excludePath) {
+                $excludePath = Join-Path $TargetRoot '.git\info\exclude'
+            }
+        }
+
+        if (-not $excludePath) {
+            Write-Host "  [WARN] -LocalOnly skipped: $TargetRoot is not a git repository." -ForegroundColor Yellow
+        } else {
+            $startMarker = '# >>> gozero-agent-kit (local-only)'
+            $endMarker   = '# <<< gozero-agent-kit'
+            $existingText = if (Test-Path -LiteralPath $excludePath) { Read-Utf8Text $excludePath } else { '' }
+            $existingBlockEntries = New-Object System.Collections.Generic.List[string]
+            if ($existingText -match "(?s)$([regex]::Escape($startMarker))\r?\n(.*?)\r?\n$([regex]::Escape($endMarker))") {
+                foreach ($ln in ($Matches[1] -split "`r?`n")) {
+                    $trimmed = $ln.Trim()
+                    if ($trimmed) { $existingBlockEntries.Add($trimmed) }
+                }
+            }
+            $merged = New-Object System.Collections.Generic.HashSet[string]
+            foreach ($e in $existingBlockEntries) { [void]$merged.Add($e) }
+            foreach ($e in $excludeEntries)       { [void]$merged.Add($e) }
+            $sortedEntries = @($merged | Sort-Object)
+
+            if ($sortedEntries.Count -gt 0) {
+                $block = "$startMarker`n" + ($sortedEntries -join "`n") + "`n$endMarker"
+                $cleaned = [regex]::Replace($existingText, "(?s)\r?\n?$([regex]::Escape($startMarker)).*?$([regex]::Escape($endMarker))\r?\n?", "`n")
+                $cleaned = $cleaned.TrimEnd("`r", "`n")
+                $newText = if ($cleaned) { "$cleaned`n`n$block`n" } else { "$block`n" }
+                if ($DryRun) {
+                    Write-Host "  [DRY-RUN UPDATE] .git/info/exclude ($($sortedEntries.Count) local-only entries)" -ForegroundColor Cyan
+                } else {
+                    Write-Utf8Text $excludePath $newText
+                    Write-Host "  [UPDATE] .git/info/exclude ($($sortedEntries.Count) local-only entries; untracked by Git)" -ForegroundColor Cyan
+                }
+            }
+        }
     }
 
     Write-Host ""

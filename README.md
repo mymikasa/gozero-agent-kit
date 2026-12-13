@@ -60,11 +60,24 @@ t=$(mktemp -d) && git clone --depth 1 --branch v2.0.0 https://github.com/mymikas
 
 > 若使用 GitHub SSH（私有仓库推荐），把 URL 换成 `git@github.com:mymikasa/gozero-agent-kit.git` 即可。
 
-### 方式 C：后续只升级宪法与 Skills（保留项目自定义配置）
+> 后续升级只需在上面任意安装命令末尾追加 **`-UpgradeSkills`**（Windows）或 **`--upgrade-skills`**（Linux/macOS），即可只更新 `.specify/memory/constitution.md` 和 `.agents/skills/*`，保留项目自定义配置。
 
-在上面任意安装命令末尾追加 **`-UpgradeSkills`**（Windows）或 **`--upgrade-skills`**（Linux/macOS）：
-- 只更新 `.specify/memory/constitution.md` 和 `.agents/skills/*`；
-- 保留项目自己的 `AGENTS.md`、`.golangci.yml`、`Makefile` 及已有 SDD 文档。
+### 方式 C：测试阶段不进 Git（`-LocalOnly` / `--local-only`）
+
+如果还在测试阶段、不想把规范和 Skill 文件提交到公司业务仓库的 Git（也不想改动团队的 `.gitignore`），在任意安装命令末尾加上 **`-LocalOnly`**（Windows）或 **`--local-only`**（macOS/Linux）：
+
+```powershell
+# Windows：安装到当前项目，同时自动把新装文件写入本地 .git/info/exclude（git status 保持完全干净）
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/mymikasa/gozero-agent-kit/v2.0.0/install.ps1))) -Target . -Repo mymikasa/gozero-agent-kit -Ref v2.0.0 -LocalOnly
+```
+
+```bash
+# macOS / Linux / Git Bash
+curl -fsSL https://raw.githubusercontent.com/mymikasa/gozero-agent-kit/v2.0.0/install.sh | bash -s -- --target . --repo mymikasa/gozero-agent-kit --ref v2.0.0 --local-only
+```
+
+- 原理：将本次新写入的文件路径登记到本机私有的 `.git/info/exclude`（Git 不会追踪该文件，也不会动仓库原有的 `.gitignore` 或已被追踪的 `Makefile`/`.golangci.yml`）。
+- 以后测试成熟准备正式提交进 Git 时，直接删掉 `.git/info/exclude` 里的 `# >>> gozero-agent-kit (local-only)` 区块即可。
 
 ### 方式 D：本地脚本指定 GitHub 简写 (`owner/repo`) 或本地路径
 

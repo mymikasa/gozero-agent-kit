@@ -20,6 +20,7 @@ GO_VERSION=""
 APP_NAME=""
 FORCE=0
 UPGRADE_SKILLS=0
+LOCAL_ONLY=0
 DRY_RUN=0
 
 cleanup() {
@@ -42,6 +43,7 @@ Options:
   -g, --go-version <ver>     Override Go version (auto-detected from go.mod)
   -a, --app-name <name>      Override APP_NAME in Makefile
       --upgrade-skills       Overwrite ONLY constitution.md & .agents/skills/* (preserve project configs)
+      --local-only           Add newly installed paths to .git/info/exclude (keeps git status clean, never touches .gitignore)
   -f, --force                Overwrite all managed kit files (never deletes user SDD files)
   -n, --dry-run              Preview changes without modifying files
   -h, --help                 Show this help
@@ -58,6 +60,7 @@ while [[ $# -gt 0 ]]; do
     -g|--go-version)     GO_VERSION="$2"; shift 2 ;;
     -a|--app-name)       APP_NAME="$2"; shift 2 ;;
     --upgrade-skills)    UPGRADE_SKILLS=1; shift ;;
+    --local-only)        LOCAL_ONLY=1; shift ;;
     -f|--force)          FORCE=1; shift ;;
     -n|--dry-run)        DRY_RUN=1; shift ;;
     -h|--help)           usage; exit 0 ;;
@@ -134,6 +137,7 @@ fi
 ADDED=0
 UPDATED=0
 SKIPPED=0
+EXCLUDE_ENTRIES=()
 
 echo "=== gozero-agent-kit Installer ==="
 if [[ -n "$REPO" ]]; then
@@ -154,6 +158,7 @@ else
   echo "  Mode       : safe (skip existing files)"
 fi
 [[ "$DRY_RUN" -eq 1 ]] && echo "  DryRun     : ON (no files will be modified)"
+[[ "$LOCAL_ONLY" -eq 1 ]] && echo "  Git Ignore : local-only (adds installed paths to .git/info/exclude)"
 echo ""
 
 escape_sed_repl() {
@@ -234,6 +239,7 @@ install_file() {
     UPDATED=$((UPDATED + 1))
   else
     ADDED=$((ADDED + 1))
+    EXCLUDE_ENTRIES+=("$dst_rel")
   fi
 }
 
@@ -260,6 +266,52 @@ install_file "docs/sdd/_template.md" "docs/sdd/_template.md" 0
 install_file "AGENTS.md" "AGENTS.md" 0 agents
 install_file ".golangci.yml" ".golangci.yml" 0 golangci
 install_file "Makefile" "Makefile" 0 makefile
+
+# Optional: hide newly installed files locally via .git/info/exclude (never touches .gitignore)
+if [[ "$LOCAL_ONLY" -eq 1 ]]; then
+  if [[ -e "$TARGET_ROOT/.git" ]]; then
+    exclude_path="$(git -C "$TARGET_ROOT" rev-parse --git-path info/exclude 2>/dev/null || echo "$TARGET_ROOT/.git/info/exclude")"
+    [[ "$exclude_path" != /* ]] && exclude_path="$TARGET_ROOT/$exclude_path"
+    start_marker="# >>> gozero-agent-kit (local-only)"
+    end_marker="# <<< gozero-agent-kit"
+
+    if [[ "${#EXCLUDE_ENTRIES[@]}" -gt 0 ]]; then
+      if [[ "$DRY_RUN" -eq 1 ]]; then
+        echo "  [DRY-RUN UPDATE] .git/info/exclude (${#EXCLUDE_ENTRIES[@]} local-only entries)"
+      else
+        mkdir -p "$(dirname "$exclude_path")"
+        touch "$exclude_path"
+        tmp_existing="$(mktemp)"
+        tmp_entries="$(mktemp)"
+        # Extract any previous entries inside our managed block
+        awk -v s="$start_marker" -v e="$end_marker" '
+          $0 == s { in_block = 1; next }
+          $0 == e { in_block = 0; next }
+          in_block && NF { print }
+        ' "$exclude_path" > "$tmp_entries"
+        for entry in "${EXCLUDE_ENTRIES[@]}"; do
+          printf '%s\n' "$entry" >> "$tmp_entries"
+        done
+        # Remove old managed block from exclude file
+        awk -v s="$start_marker" -v e="$end_marker" '
+          $0 == s { in_block = 1; next }
+          $0 == e { in_block = 0; next }
+          !in_block { print }
+        ' "$exclude_path" > "$tmp_existing"
+        {
+          cat "$tmp_existing"
+          printf '\n%s\n' "$start_marker"
+          LC_ALL=C sort -u "$tmp_entries"
+          printf '%s\n' "$end_marker"
+        } > "$exclude_path"
+        rm -f "$tmp_existing" "$tmp_entries"
+        echo "  [UPDATE] .git/info/exclude (local-only entries; untracked by Git)"
+      fi
+    fi
+  else
+    echo "  [WARN] --local-only skipped: $TARGET_ROOT is not a git repository."
+  fi
+fi
 
 echo ""
 echo "Done! Added: $ADDED, Updated: $UPDATED, Skipped: $SKIPPED"
