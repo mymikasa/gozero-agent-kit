@@ -1,0 +1,39 @@
+# GORM & Transaction Reference (Custom Go-Zero)
+
+Consult this reference whenever implementing or modifying `internal/dao/`, `internal/repo/`, or transactions in `internal/service/`.
+
+## 1. Context & Transaction Propagation
+- Every GORM operation in `internal/dao/` MUST start with `tx.GetDB(ctx, d.db)` (never bare `d.db` and never `context.Background()`).
+- Transactions MUST be opened in `internal/service/` via `txManager.Transaction(ctx, func(txCtx context.Context) error { ... })` and propagated via `txCtx`.
+- **Forbidden inside a DB transaction callback**:
+  - External HTTP / RPC calls
+  - Publishing synchronous MQ messages (use outbox or post-commit hooks instead)
+  - Heavy CPU work (file I/O, compression, expensive crypto)
+
+## 2. GORM Zero-Value Update Trap
+GORM's `Updates(structVal)` silently skips zero values (`0`, `""`, `false`).
+
+- **Forbidden**:
+  ```go
+  db.Model(&model.OrderPO{}).Where("id = ?", id).Updates(&model.OrderPO{Status: 0})
+  ```
+- **Required** (pick one):
+  ```go
+  // Option A: Explicit Select
+  db.Model(&model.OrderPO{}).Where("id = ?", id).Select("status").Updates(&model.OrderPO{Status: 0})
+
+  // Option B: Explicit map
+  db.Model(&model.OrderPO{}).Where("id = ?", id).Updates(map[string]any{"status": 0})
+  ```
+
+## 3. Error Mapping & Handle-Once
+- In `dao`, always check `errors.Is(err, gorm.ErrRecordNotFound)` and convert it to a `domain` sentinel error (e.g. `domain.ErrOrderNotFound`).
+- Never return raw `gorm.ErrRecordNotFound` or raw SQL errors to `httpx.ErrorCtx`.
+- Wrap unexpected DB errors with `%w` (`fmt.Errorf("dao find order: %w", err)`). Do **not** log and also return the same error.
+
+## 4. Query Safety & Performance
+- Every list query MUST enforce `Offset` and `Limit`, with a hard server-side cap on `pageSize` (e.g. max `100`).
+- Avoid `SELECT *` on wide tables; specify columns with `.Select(...)` when only a subset is needed.
+- Never execute DB queries inside a `for` loop (N+1); batch with `WHERE id IN ?`.
+- Always include tenant/ownership filters (`tenant_id = ?`) on multi-tenant tables.
+- Never call `db.AutoMigrate(...)` in production runtime paths; all DDL changes belong in `migrations/`.

@@ -1,0 +1,85 @@
+# gozero-agent-kit
+
+面向**定制化 Go-Zero API 服务**（`handler -> logic -> service -> repo -> dao` + 纯 `domain` 内核 + GORM + `httpx` + 分级 SDD/Spec Kit）的一键式 Agent 工程规范套件。
+
+## 包含内容
+
+- **项目宪法**：`.specify/memory/constitution.md`（中/英双语，支持 Spec Kit Constitution Check）
+- **全局入口**：`AGENTS.md`（极简常驻规则 + 分级 SDD 路由表）
+- **三个专业 Skills**（中/英双语）：
+  - `add-gozero-api`：新增/修改 API 五层落地 SOP、黄金样板、GORM 事务参考与自检清单
+  - `go-unit-test`：分层测试策略、接口 Stub/Mock、并发夹具安全与集成测试隔离
+  - `go-docker-compose`：多阶段构建、非 root、优雅停机、Compose v2 健康检查与密钥隔离
+- **L3 确定性门禁**：`.golangci.yml`（v2 格式：9 条 `depguard` + `paralleltest` + `nolintlint` + `forbidigo` + `thelper` + `build-tags: [integration]`）与 `Makefile`
+- **小型需求 SDD 模板**：`docs/sdd/_template.md`
+
+---
+
+## 第一步：发布到 GitHub（一次性操作）
+
+在 GitHub 新建一个名为 `gozero-agent-kit` 的仓库（Public 或 Private 均可），然后在本目录执行：
+
+```bash
+git init -b main
+git add .
+git commit -m "chore: init gozero-agent-kit v2.0.0"
+git remote add origin https://github.com/mymikasa/gozero-agent-kit.git
+git push -u origin main
+git tag v2.0.0 && git push --tags
+```
+
+---
+
+## 第二步：通过 GitHub 一键安装到其他 Go-Zero 项目
+
+### 方式 A：公开仓库超短单行安装（无需提前下载脚本）
+
+在目标业务项目根目录直接执行（将 `mymikasa` 换成你的 GitHub 用户名/组织名）：
+
+**Windows (PowerShell)**：
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/mymikasa/gozero-agent-kit/v2.0.0/install.ps1))) -Target . -Repo mymikasa/gozero-agent-kit -Ref v2.0.0
+```
+
+**macOS / Linux / Git Bash**：
+```bash
+curl -fsSL https://raw.githubusercontent.com/mymikasa/gozero-agent-kit/v2.0.0/install.sh | bash -s -- --target . --repo mymikasa/gozero-agent-kit --ref v2.0.0
+```
+
+### 方式 B：通用单行安装（公开仓 / 私有仓均适用，复用本机 Git SSH/HTTPS 凭证）
+
+**Windows (PowerShell)**：
+```powershell
+$t = Join-Path $env:TEMP "kit-$(Get-Random)"; git clone --depth 1 --branch v2.0.0 https://github.com/mymikasa/gozero-agent-kit.git $t; & "$t\install.cmd" -Target .; Remove-Item $t -Recurse -Force
+```
+
+**macOS / Linux / Git Bash**：
+```bash
+t=$(mktemp -d) && git clone --depth 1 --branch v2.0.0 https://github.com/mymikasa/gozero-agent-kit.git "$t" && "$t/install.sh" --target . && rm -rf "$t"
+```
+
+> 若使用 GitHub SSH（私有仓库推荐），把 URL 换成 `git@github.com:mymikasa/gozero-agent-kit.git` 即可。
+
+### 方式 C：后续只升级宪法与 Skills（保留项目自定义配置）
+
+在上面任意安装命令末尾追加 **`-UpgradeSkills`**（Windows）或 **`--upgrade-skills`**（Linux/macOS）：
+- 只更新 `.specify/memory/constitution.md` 和 `.agents/skills/*`；
+- 保留项目自己的 `AGENTS.md`、`.golangci.yml`、`Makefile` 及已有 SDD 文档。
+
+### 方式 D：本地脚本指定 GitHub 简写 (`owner/repo`) 或本地路径
+
+```powershell
+# 支持 GitHub 简写 owner/repo（自动展开为 https://github.com/owner/repo.git）
+.\install.cmd -Target E:\work\my-service -Repo mymikasa/gozero-agent-kit -Ref v2.0.0
+
+# 或直接从本地母版安装 / 预览
+.\install.cmd -Target E:\work\my-service -DryRun
+.\install.cmd -Target E:\work\my-service
+```
+
+---
+
+## 安装后只需确认 2 件事
+
+1. 脚本已自动读取目标仓库的 `go.mod` 并替换了 `.golangci.yml` 的模块路径、`AGENTS.md` 的 Go 版本和 `Makefile` 的 `APP_NAME`；只需再确认下 `Makefile` 的 `MAIN_FILE`/`CONFIG_FILE` 和 `AGENTS.md` 第 4 节的黄金样板路径。
+2. 在目标仓库执行 `make check` 确认零报错即可开工。

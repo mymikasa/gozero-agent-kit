@@ -1,0 +1,200 @@
+# Module path: `<your-module>` (replace `<your-module>` with your actual Go module path from go.mod).
+version: "2"
+
+run:
+  tests: true
+  # Include integration-tagged files in default lint runs so they never bypass static checks.
+  build-tags:
+    - integration
+
+linters:
+  enable:
+    - depguard
+    - errcheck
+    - errorlint
+    - contextcheck
+    - bodyclose
+    - noctx
+    - sqlclosecheck
+    - rowserrcheck
+    - gosec
+    - govet
+    - staticcheck
+    - paralleltest
+    - nolintlint
+    - forbidigo
+    - thelper
+
+  settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+    forbidigo:
+      exclude-godoc-examples: true
+      # Explicitly replace defaults (which forbid fmt.Print*) with context.Background/TODO ban in business layers.
+      forbid:
+        - pattern: '^context\.(Background|TODO)$'
+          msg: "Do not create context.Background()/TODO() inside business layers; propagate ctx or use contextx.ValueOnlyFrom(ctx)."
+
+    depguard:
+      rules:
+        # 1. Forbid go-zero sqlx globally (project standardizes on GORM)
+        forbid-sqlx:
+          files:
+            - "$all"
+          deny:
+            - pkg: "github.com/zeromicro/go-zero/core/stores/sqlx"
+              desc: "Project uses GORM only; go-zero sqlx is forbidden."
+
+        # 2. Handler layer: protocol adapter only
+        handler-layer:
+          files:
+            - "**/internal/handler/**"
+          deny:
+            - pkg: "<your-module>/internal/service"
+              desc: "handler must call logic, never service directly."
+            - pkg: "<your-module>/internal/repo"
+              desc: "handler must not import repo."
+            - pkg: "<your-module>/internal/dao"
+              desc: "handler must not import dao."
+            - pkg: "<your-module>/internal/model"
+              desc: "handler must not import DB model (PO)."
+            - pkg: "gorm.io/gorm"
+              desc: "handler must not import gorm."
+
+        # 2b. Handler production code speaks types only; test files are exempt for stubbing ServiceContext.
+        handler-domain:
+          files:
+            - "**/internal/handler/**"
+            - "!$test"
+          deny:
+            - pkg: "<your-module>/internal/domain"
+              desc: "handler must speak types only; domain flows between logic, service and repo."
+
+        # 3. Logic layer: API adapter & types <-> domain conversion only
+        logic-layer:
+          files:
+            - "**/internal/logic/**"
+          deny:
+            - pkg: "<your-module>/internal/repo"
+              desc: "logic must call service, never repo directly."
+            - pkg: "<your-module>/internal/dao"
+              desc: "logic must not import dao."
+            - pkg: "<your-module>/internal/model"
+              desc: "logic must not import DB model (PO)."
+            - pkg: "gorm.io/gorm"
+              desc: "logic must not import gorm."
+
+        # 4. Service layer: domain logic & transaction boundary (no HTTP DTO / DAO / GORM)
+        service-layer:
+          files:
+            - "**/internal/service/**"
+          deny:
+            - pkg: "<your-module>/internal/types"
+              desc: "service must not depend on HTTP DTO (internal/types)."
+            - pkg: "<your-module>/internal/dao"
+              desc: "service must go through repo, never dao directly."
+            - pkg: "<your-module>/internal/model"
+              desc: "service must use domain types, never DB model (PO)."
+            - pkg: "gorm.io/gorm"
+              desc: "service must not import gorm (use internal/pkg/tx for transactions)."
+
+        # 5. Repo layer: domain repository (no HTTP DTO / service / direct GORM)
+        repo-layer:
+          files:
+            - "**/internal/repo/**"
+          deny:
+            - pkg: "<your-module>/internal/types"
+              desc: "repo must not depend on HTTP DTO (internal/types)."
+            - pkg: "<your-module>/internal/service"
+              desc: "repo must not import service."
+            - pkg: "<your-module>/internal/logic"
+              desc: "repo must not import logic."
+            - pkg: "gorm.io/gorm"
+              desc: "repo must not operate gorm directly; delegate DB queries to dao."
+
+        # 6. DAO layer: single-table GORM only (no upward dependencies)
+        dao-layer:
+          files:
+            - "**/internal/dao/**"
+          deny:
+            - pkg: "<your-module>/internal/repo"
+              desc: "dao must not import repo."
+            - pkg: "<your-module>/internal/service"
+              desc: "dao must not import service."
+            - pkg: "<your-module>/internal/logic"
+              desc: "dao must not import logic."
+            - pkg: "<your-module>/internal/handler"
+              desc: "dao must not import handler."
+            - pkg: "<your-module>/internal/types"
+              desc: "dao must not import HTTP DTO (internal/types)."
+
+        # 7. Domain core: pure Go stdlib only (zero framework / ORM / outer-layer imports)
+        domain-layer:
+          files:
+            - "**/internal/domain/**"
+          deny:
+            - pkg: "<your-module>/internal/handler"
+              desc: "domain core must have zero outer-layer dependencies."
+            - pkg: "<your-module>/internal/logic"
+              desc: "domain core must have zero outer-layer dependencies."
+            - pkg: "<your-module>/internal/service"
+              desc: "domain core must have zero outer-layer dependencies."
+            - pkg: "<your-module>/internal/repo"
+              desc: "domain core must have zero outer-layer dependencies."
+            - pkg: "<your-module>/internal/dao"
+              desc: "domain core must have zero outer-layer dependencies."
+            - pkg: "<your-module>/internal/types"
+              desc: "domain core must not import HTTP DTO (internal/types)."
+            - pkg: "<your-module>/internal/model"
+              desc: "domain core must not import DB model (PO)."
+            - pkg: "gorm.io/gorm"
+              desc: "domain core must remain pure Go; gorm is forbidden."
+            - pkg: "github.com/zeromicro/go-zero"
+              desc: "domain core must remain pure Go; go-zero is forbidden."
+
+        # 8. Shared packages: adapters may implement domain interfaces, never depend on layers or DTO/PO
+        pkg-layer:
+          files:
+            - "**/internal/pkg/**"
+          deny:
+            - pkg: "<your-module>/internal/types"
+              desc: "shared packages must not depend on HTTP DTO (internal/types)."
+            - pkg: "<your-module>/internal/model"
+              desc: "shared packages must not import DB model (PO)."
+            - pkg: "<your-module>/internal/handler"
+              desc: "shared packages must not import the handler layer."
+            - pkg: "<your-module>/internal/logic"
+              desc: "shared packages must not import the logic layer."
+            - pkg: "<your-module>/internal/service"
+              desc: "shared packages must not import the service layer."
+            - pkg: "<your-module>/internal/repo"
+              desc: "shared packages must not import the repo layer."
+            - pkg: "<your-module>/internal/dao"
+              desc: "shared packages must not import the dao layer."
+
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+    rules:
+      # Allow context.Background()/TODO() in tests and top-level startup/wiring entrypoints.
+      - path: '(_test\.go$|^[^/\\]+\.go$|^cmd/|^internal/svc/)'
+        linters:
+          - forbidigo
+
+formatters:
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
