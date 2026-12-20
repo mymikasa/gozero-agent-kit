@@ -43,7 +43,7 @@ Options:
   -g, --go-version <ver>     Override Go version (auto-detected from go.mod)
   -a, --app-name <name>      Override APP_NAME in Makefile
       --upgrade-skills       Overwrite ONLY constitution.md & .agents/skills/* (preserve project configs)
-      --local-only           Add newly installed paths to .git/info/exclude (keeps git status clean, never touches .gitignore)
+      --local-only           Add kit-managed files to .git/info/exclude (installed now, or earlier and still unmodified; never touches .gitignore)
   -f, --force                Overwrite all managed kit files (never deletes user SDD files)
   -n, --dry-run              Preview changes without modifying files
   -h, --help                 Show this help
@@ -158,11 +158,63 @@ else
   echo "  Mode       : safe (skip existing files)"
 fi
 [[ "$DRY_RUN" -eq 1 ]] && echo "  DryRun     : ON (no files will be modified)"
-[[ "$LOCAL_ONLY" -eq 1 ]] && echo "  Git Ignore : local-only (adds installed paths to .git/info/exclude)"
+[[ "$LOCAL_ONLY" -eq 1 ]] && echo "  Git Ignore : local-only (registers kit-managed untracked files in .git/info/exclude)"
 echo ""
 
 escape_sed_repl() {
   printf '%s' "$1" | sed -e 's/[\/&|]/\\&/g'
+}
+
+CR=$'\r'
+# Every kit file is written with LF line endings: a kit checkout with CRLF
+# line endings (Windows core.autocrlf=true) must not leak into the target, and the $-anchored Makefile
+# replace below never matches a line that ends in CR. Only a CR right before a newline is removed
+# (CRLF -> LF). The CR is embedded literally because BSD sed has no \r.
+strip_cr_rule="s/$CR\$//"
+
+# Write kit file $1 into $3, applying the target-specific substitutions of $2 (golangci / agents /
+# makefile / none). Every file goes through sed, so the CR strip also covers verbatim copies
+render_file() {
+  local src_full="$1"
+  local transform_kind="$2"
+  local out_full="$3"
+  local repl
+  # Declare first and assign separately: Git Bash's bash drops the CR from an array element
+  # that is initialised inside `local` (verified on bash 5.3.15), which would void the strip rule
+  local sed_args
+  sed_args=(-e "$strip_cr_rule")
+  case "$transform_kind" in
+    golangci)
+      if [[ -n "$MODULE" ]]; then
+        repl="$(escape_sed_repl "$MODULE")"
+        sed_args+=(-e "s|<your-module>|$repl|g")
+      fi
+      ;;
+    agents)
+      if [[ -n "$GO_VERSION" ]]; then
+        repl="$(escape_sed_repl "$GO_VERSION")"
+        sed_args+=(-e "s|<按 go.mod 填写精确版本>|$repl|g")
+      fi
+      ;;
+    makefile)
+      if [[ -n "$APP_NAME" ]]; then
+        repl="$(escape_sed_repl "$APP_NAME")"
+        sed_args+=(-e "s|^APP_NAME[[:space:]]*?= app$|APP_NAME      ?= $repl|")
+      fi
+      ;;
+  esac
+  sed "${sed_args[@]}" "$src_full" > "$out_full"
+}
+
+# Whether an existing target file still equals what the kit would write now (line endings ignored)
+kit_unchanged() {
+  local rendered
+  rendered="$(mktemp)"
+  render_file "$1" "$2" "$rendered"
+  local same=0
+  cmp -s <(tr -d '\r' < "$3") <(tr -d '\r' < "$rendered") && same=1
+  rm -f "$rendered"
+  [[ "$same" -eq 1 ]]
 }
 
 install_file() {
@@ -176,20 +228,27 @@ install_file() {
   local exists=0
   [[ -f "$dst_full" ]] && exists=1
 
+  # --local-only backfill: an existing file that still matches the kit verbatim belongs to the kit even
+  # when an earlier run installed it, so register it as well. Modified or foreign files are left alone
+  # so the user's own untracked work never disappears from git status.
+  local kit_owned=0
+  if [[ "$LOCAL_ONLY" -eq 1 && "$exists" -eq 1 ]] && kit_unchanged "$src_full" "$transform_kind" "$dst_full"; then
+    kit_owned=1
+    EXCLUDE_ENTRIES+=("$dst_rel")
+  fi
+
+  local skip_reason=""
   if [[ "$UPGRADE_SKILLS" -eq 1 && "$is_shared" -ne 1 ]]; then
-    echo "  [SKIP] $dst_rel (preserved in --upgrade-skills mode)"
-    SKIPPED=$((SKIPPED + 1))
-    return
+    skip_reason="preserved in --upgrade-skills mode"
+  elif [[ "$exists" -eq 1 && "$FORCE" -ne 1 && "$UPGRADE_SKILLS" -ne 1 ]]; then
+    skip_reason="already exists; use --force or --upgrade-skills"
   fi
-
-  local can_overwrite=0
-  if [[ "$FORCE" -eq 1 ]] || [[ "$UPGRADE_SKILLS" -eq 1 && "$is_shared" -eq 1 ]]; then
-    can_overwrite=1
-  fi
-
-  if [[ "$exists" -eq 1 && "$can_overwrite" -ne 1 ]]; then
-    echo "  [SKIP] $dst_rel (already exists; use --force or --upgrade-skills)"
+  if [[ -n "$skip_reason" ]]; then
+    echo "  [SKIP] $dst_rel ($skip_reason)"
     SKIPPED=$((SKIPPED + 1))
+    if [[ "$LOCAL_ONLY" -eq 1 && "$exists" -eq 1 && "$kit_owned" -ne 1 ]]; then
+      echo "  [SKIP-EXCLUDE] $dst_rel (modified locally or not from the kit; left visible to git)"
+    fi
     return
   fi
 
@@ -200,38 +259,7 @@ install_file() {
     echo "  [DRY-RUN $action] $dst_rel"
   else
     mkdir -p "$(dirname "$dst_full")"
-    case "$transform_kind" in
-      golangci)
-        if [[ -n "$MODULE" ]]; then
-          local repl
-          repl="$(escape_sed_repl "$MODULE")"
-          sed "s|<your-module>|$repl|g" "$src_full" > "$dst_full"
-        else
-          cp "$src_full" "$dst_full"
-        fi
-        ;;
-      agents)
-        if [[ -n "$GO_VERSION" ]]; then
-          local repl
-          repl="$(escape_sed_repl "$GO_VERSION")"
-          sed "s|<按 go.mod 填写精确版本>|$repl|g" "$src_full" > "$dst_full"
-        else
-          cp "$src_full" "$dst_full"
-        fi
-        ;;
-      makefile)
-        if [[ -n "$APP_NAME" ]]; then
-          local repl
-          repl="$(escape_sed_repl "$APP_NAME")"
-          sed "s|^APP_NAME[[:space:]]*?= app$|APP_NAME      ?= $repl|" "$src_full" > "$dst_full"
-        else
-          cp "$src_full" "$dst_full"
-        fi
-        ;;
-      *)
-        cp "$src_full" "$dst_full"
-        ;;
-    esac
+    render_file "$src_full" "$transform_kind" "$dst_full"
     echo "  [$action] $dst_rel"
   fi
 
@@ -239,8 +267,9 @@ install_file() {
     UPDATED=$((UPDATED + 1))
   else
     ADDED=$((ADDED + 1))
-    EXCLUDE_ENTRIES+=("$dst_rel")
   fi
+  # Written by the kit in this run (added or overwritten): always eligible for --local-only
+  EXCLUDE_ENTRIES+=("$dst_rel")
 }
 
 # 1. Constitution
@@ -275,9 +304,20 @@ if [[ "$LOCAL_ONLY" -eq 1 ]]; then
     start_marker="# >>> gozero-agent-kit (local-only)"
     end_marker="# <<< gozero-agent-kit"
 
+    # Tracked files are not affected by exclude and need no hiding
+    local_only_entries=()
     if [[ "${#EXCLUDE_ENTRIES[@]}" -gt 0 ]]; then
+      for entry in "${EXCLUDE_ENTRIES[@]}"; do
+        if git -C "$TARGET_ROOT" ls-files --error-unmatch -- "$entry" >/dev/null 2>&1; then
+          continue
+        fi
+        local_only_entries+=("$entry")
+      done
+    fi
+
+    if [[ "${#local_only_entries[@]}" -gt 0 ]]; then
       if [[ "$DRY_RUN" -eq 1 ]]; then
-        echo "  [DRY-RUN UPDATE] .git/info/exclude (${#EXCLUDE_ENTRIES[@]} local-only entries)"
+        echo "  [DRY-RUN UPDATE] .git/info/exclude (${#local_only_entries[@]} local-only entries)"
       else
         mkdir -p "$(dirname "$exclude_path")"
         touch "$exclude_path"
@@ -289,7 +329,7 @@ if [[ "$LOCAL_ONLY" -eq 1 ]]; then
           $0 == e { in_block = 0; next }
           in_block && NF { print }
         ' "$exclude_path" > "$tmp_entries"
-        for entry in "${EXCLUDE_ENTRIES[@]}"; do
+        for entry in "${local_only_entries[@]}"; do
           printf '%s\n' "$entry" >> "$tmp_entries"
         done
         # Remove old managed block from exclude file
@@ -298,9 +338,14 @@ if [[ "$LOCAL_ONLY" -eq 1 ]]; then
           $0 == e { in_block = 0; next }
           !in_block { print }
         ' "$exclude_path" > "$tmp_existing"
+        # Command substitution drops the trailing newlines, so a rerun does not add another
+        # blank line in front of the managed block
+        existing_content="$(cat "$tmp_existing")"
         {
-          cat "$tmp_existing"
-          printf '\n%s\n' "$start_marker"
+          if [[ -n "$existing_content" ]]; then
+            printf '%s\n\n' "$existing_content"
+          fi
+          printf '%s\n' "$start_marker"
           LC_ALL=C sort -u "$tmp_entries"
           printf '%s\n' "$end_marker"
         } > "$exclude_path"

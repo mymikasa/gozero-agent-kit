@@ -46,7 +46,7 @@ description: >-
    - 严禁共享可变包级全局变量，严禁依赖用例执行顺序，严禁使用 `time.Sleep` 等待协程（时间逻辑注入 `func() time.Time`，并发同步用 `chan` / `context`）。
    - **并发夹具安全**：夹具配置必须在启动协程之前完成；跨协程共享状态必须用 mutex 或 channel 保护；集成测试生成唯一键/邮箱时必须带随机后缀（不可仅靠纳秒时间戳），确保并行及重复执行互不冲突。
 4. **Stub / Mock 规范**：
-   - 优先使用基于接口的**轻量函数式 Stub**（参考 [create-order-flow.md](../../add-gozero-api/examples/create-order-flow.md)）或仓库唯一指定的生成工具（`mockgen` / `mockery`），禁止同一仓库混用多套 Mock 框架。
+   - 优先使用基于接口的**轻量函数式 Stub**（参考 [create-order-flow.md](../add-gozero-api/examples/create-order-flow.md)）或仓库唯一指定的生成工具（`mockgen` / `mockery`），禁止同一仓库混用多套 Mock 框架。
    - **必须断言关键副作用**，不能只看返回值（例如：参数校验失败或幂等命中时，必须断言写库/写流水方法**未被调用**；正常路径需断言传入 `Repo.Create` 的关键字段与状态）。
 5. **错误与结果断言**：
    - 业务/领域错误判断一律使用 `errors.Is` / `errors.As`。

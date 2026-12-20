@@ -1,0 +1,31 @@
+# 安装脚本的回归流水线：在 ubuntu 上把 tests/install 下的用例脚本跑一遍（Linux 原生的 sed / awk。
+# 本机 Git Bash 的 sed 读文件时会吞掉 CR，会掩盖行尾问题）。
+# 套件不联网：套件源用本仓库文件，需要 --repo 的场景传本地路径；
+# 每个用例的目标目录都是临时新建的 git 仓库，跑完即删。退出码 0 表示全部用例通过。
+name: Install regression
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一引用上的新推送取消尚未结束的旧运行
+concurrency:
+  group: install-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install-sh:
+    name: install.sh (bash)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      # ubuntu 上跑不到“直接执行 CRLF 的 install.sh”那一条（只有 Git Bash 能执行），脚本会自己跳过并打印说明
+      - name: Run the install.sh regression suite
+        run: bash tests/install/test_install.sh

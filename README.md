@@ -32,64 +32,49 @@ git tag v2.0.0 && git push --tags
 
 ---
 
-## 第二步：通过 GitHub 一键安装到其他 Go-Zero 项目
+## 第二步：安装到其他 Go-Zero 项目
 
-### 方式 A：公开仓库超短单行安装（无需提前下载脚本）
+在目标业务项目根目录执行下面这一条命令（把 `mymikasa` 换成你的 GitHub 用户名/组织名，`v2.0.1` 换成要安装的版本）：
 
-在目标业务项目根目录直接执行（将 `mymikasa` 换成你的 GitHub 用户名/组织名）：
-
-**Windows (PowerShell)**：
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/mymikasa/gozero-agent-kit/v2.0.0/install.ps1))) -Target . -Repo mymikasa/gozero-agent-kit -Ref v2.0.0
-```
-
-**macOS / Linux / Git Bash**：
+**macOS / Linux / Windows（Git Bash）**：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mymikasa/gozero-agent-kit/v2.0.0/install.sh | bash -s -- --target . --repo mymikasa/gozero-agent-kit --ref v2.0.0
+t="$(mktemp -d)" && git clone --depth 1 --branch v2.0.1 https://github.com/mymikasa/gozero-agent-kit.git "$t" && bash "$t/install.sh" --target . && rm -rf "$t"
 ```
 
-### 方式 B：通用单行安装（公开仓 / 私有仓均适用，复用本机 Git SSH/HTTPS 凭证）
+> - Windows 在开始菜单或文件夹的右键菜单里打开 **Git Bash** 执行，它随 Git for Windows 自带。
+> - 公开仓、私有仓都可以：命令用的是 `git clone`，直接复用本机 Git 的 HTTPS/SSH 凭证。用 SSH 时把 URL 换成 `git@github.com:mymikasa/gozero-agent-kit.git`。
 
-**Windows (PowerShell)**：
-```powershell
-$t = Join-Path $env:TEMP "kit-$(Get-Random)"; git clone --depth 1 --branch v2.0.0 https://github.com/mymikasa/gozero-agent-kit.git $t; & "$t\install.cmd" -Target .; Remove-Item $t -Recurse -Force
-```
+### 测试阶段不进 Git（`--local-only`）
 
-**macOS / Linux / Git Bash**：
-```bash
-t=$(mktemp -d) && git clone --depth 1 --branch v2.0.0 https://github.com/mymikasa/gozero-agent-kit.git "$t" && "$t/install.sh" --target . && rm -rf "$t"
-```
-
-> 若使用 GitHub SSH（私有仓库推荐），把 URL 换成 `git@github.com:mymikasa/gozero-agent-kit.git` 即可。
-
-> 后续升级只需在上面任意安装命令末尾追加 **`-UpgradeSkills`**（Windows）或 **`--upgrade-skills`**（Linux/macOS），即可只更新 `.specify/memory/constitution.md` 和 `.agents/skills/*`，保留项目自定义配置。
-
-### 方式 C：测试阶段不进 Git（`-LocalOnly` / `--local-only`）
-
-如果还在测试阶段、不想把规范和 Skill 文件提交到公司业务仓库的 Git（也不想改动团队的 `.gitignore`），在任意安装命令末尾加上 **`-LocalOnly`**（Windows）或 **`--local-only`**（macOS/Linux）：
-
-```powershell
-# Windows：安装到当前项目，同时自动把新装文件写入本地 .git/info/exclude（git status 保持完全干净）
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/mymikasa/gozero-agent-kit/v2.0.0/install.ps1))) -Target . -Repo mymikasa/gozero-agent-kit -Ref v2.0.0 -LocalOnly
-```
+如果还在测试阶段、不想把规范和 Skill 文件提交到公司业务仓库的 Git（也不想改动团队的 `.gitignore`），在命令里加上 `--local-only`：
 
 ```bash
-# macOS / Linux / Git Bash
-curl -fsSL https://raw.githubusercontent.com/mymikasa/gozero-agent-kit/v2.0.0/install.sh | bash -s -- --target . --repo mymikasa/gozero-agent-kit --ref v2.0.0 --local-only
+t="$(mktemp -d)" && git clone --depth 1 --branch v2.0.1 https://github.com/mymikasa/gozero-agent-kit.git "$t" && bash "$t/install.sh" --target . --local-only && rm -rf "$t"
 ```
 
-- 原理：将本次新写入的文件路径登记到本机私有的 `.git/info/exclude`（Git 不会追踪该文件，也不会动仓库原有的 `.gitignore` 或已被追踪的 `Makefile`/`.golangci.yml`）。
+- 原理：把套件管理的文件路径登记到本机私有的 `.git/info/exclude`（Git 不会追踪该文件，也不会动仓库原有的 `.gitignore` 或已被追踪的 `Makefile`/`.golangci.yml`）。登记范围是本次写入的文件，以及早先已安装、未被 Git 跟踪且内容仍与套件一致的文件；被你改过的文件不会被隐藏。
 - 以后测试成熟准备正式提交进 Git 时，直接删掉 `.git/info/exclude` 里的 `# >>> gozero-agent-kit (local-only)` 区块即可。
 
-### 方式 D：本地脚本指定 GitHub 简写 (`owner/repo`) 或本地路径
+### 常用选项
 
-```powershell
-# 支持 GitHub 简写 owner/repo（自动展开为 https://github.com/owner/repo.git）
-.\install.cmd -Target E:\work\my-service -Repo mymikasa/gozero-agent-kit -Ref v2.0.0
+都加在 `--target .` 后面：
 
-# 或直接从本地母版安装 / 预览
-.\install.cmd -Target E:\work\my-service -DryRun
-.\install.cmd -Target E:\work\my-service
+| 选项 | 作用 |
+| :--- | :--- |
+| `--upgrade-skills` | 只更新 `.specify/memory/constitution.md` 和 `.agents/skills/*`，保留项目自定义配置（后续升级用） |
+| `--local-only` | 安装的同时登记到 `.git/info/exclude`（见上） |
+| `--lang en` | 安装英文版的宪法与 Skill，默认是 `zh` |
+| `--dry-run` | 只预览会写入哪些文件，不做任何修改 |
+| `--force` | 覆盖全部套件托管的文件，不会删除你自己的 SDD 文档 |
+
+### 从本地母版安装
+
+把本仓库克隆或下载到本地后，直接运行其中的 `install.sh`：
+
+```bash
+./install.sh --target E:/work/my-service --dry-run   # 先预览
+./install.sh --target E:/work/my-service             # 安装
+./install.sh --target . --repo mymikasa/gozero-agent-kit --ref v2.0.1   # 也支持 GitHub 简写 owner/repo 或完整 Git 地址
 ```
 
 ---

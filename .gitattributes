@@ -1,0 +1,3 @@
+# 统一换行：安装脚本会把套件文件原样拷进目标项目，而 Windows 上 core.autocrlf=true 的克隆
+# 会把它们变成 CRLF。仓库内一律按 LF 检出，保证两个平台的安装结果一致。
+* text=auto eol=lf

@@ -48,7 +48,7 @@ Focus unit testing effort where business risk is highest, and isolate DB-depende
    - Never share mutable package-level state, never depend on execution order, and never use `time.Sleep` to wait on goroutines (inject a clock `func() time.Time` or synchronize via channels/`context`).
    - **Fixture concurrency safety**: Finish configuring test fixtures/fake servers before launching goroutines; guard cross-goroutine state with a mutex or channel. Integration tests MUST generate unique keys/emails (with random suffix, not timestamp alone) so parallel runs and repeated runs never collide.
 4. **Stubbing & Mocking Rules**:
-   - Prefer lightweight function-field stubs implementing the layer interface (see [add-gozero-api examples](../../add-gozero-api/examples/create-order-flow.md)) or the repository's single standard mock generator (`mockgen` / `mockery`). Never mix multiple mocking libraries in one repo.
+   - Prefer lightweight function-field stubs implementing the layer interface (see [add-gozero-api examples](../add-gozero-api/examples/create-order-flow.md)) or the repository's single standard mock generator (`mockgen` / `mockery`). Never mix multiple mocking libraries in one repo.
    - Always assert **critical side effects**, not just return values (e.g., verify write methods were **not** called on validation error or idempotent hit, and verify exact normalized fields passed to `Repo.Create`).
 5. **Error & Value Assertions**:
    - Check business/domain errors with `errors.Is` or `errors.As`.
