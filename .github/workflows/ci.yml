@@ -39,6 +39,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          # 仓库根目录没有 go.mod：不指明路径时缓存步骤找不到依赖文件，模块缓存不会生效
+          cache-dependency-path: examples/order-api/go.mod
 
       # 只安装不运行：lint 统一经由 make 执行，保证 CI 与本地跑的是同一条命令
       - name: Install golangci-lint
