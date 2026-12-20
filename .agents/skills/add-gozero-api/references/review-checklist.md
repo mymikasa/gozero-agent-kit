@@ -17,7 +17,8 @@ Verify every applicable item before marking the task complete:
 - [ ] Cross-layer dependencies (`logic -> service`, `service -> repo`, `repo -> dao`, `svc.ServiceContext`) use interfaces rather than concrete `*struct` pointers, with compile-time assertions (`var _ Iface = (*Impl)(nil)`).
 
 ## Go, GORM & Concurrency Hygiene
-- [ ] All DB calls in `dao` pass `ctx` via `tx.GetDB(ctx, d.db)` and map `gorm.ErrRecordNotFound` to `domain` errors.
+- [ ] Single-table DAOs use `d.db.WithContext(ctx)` and map `gorm.ErrRecordNotFound` to domain errors.
+- [ ] The outer service calls `uow.Do` for multi-table writes. All DAOs share one `txDB`. Use only callback-provided repositories, return errors, never nest independent transactions or reuse repositories outside the callback.
 - [ ] Zero-value GORM updates use `Select(...)` or `map[string]any`.
 - [ ] No external HTTP/MQ calls exist inside DB transaction callbacks.
 - [ ] No bare `go func()` in request paths; async tasks use `threading.GoSafeCtx` + `contextx.ValueOnlyFrom(ctx)` + independent timeout.

@@ -1,0 +1,200 @@
+# Module path: `github.com/mymikasa/gozero-agent-kit/examples/order-api` (replace `github.com/mymikasa/gozero-agent-kit/examples/order-api` with your actual Go module path from go.mod).
+version: "2"
+
+run:
+  tests: true
+  # Include integration-tagged files in default lint runs so they never bypass static checks.
+  build-tags:
+    - integration
+
+linters:
+  enable:
+    - depguard
+    - errcheck
+    - errorlint
+    - contextcheck
+    - bodyclose
+    - noctx
+    - sqlclosecheck
+    - rowserrcheck
+    - gosec
+    - govet
+    - staticcheck
+    - paralleltest
+    - nolintlint
+    - forbidigo
+    - thelper
+
+  settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+    forbidigo:
+      exclude-godoc-examples: true
+      # Explicitly replace defaults (which forbid fmt.Print*) with context.Background/TODO ban in business layers.
+      forbid:
+        - pattern: '^context\.(Background|TODO)$'
+          msg: "Do not create context.Background()/TODO() inside business layers; propagate ctx or use contextx.ValueOnlyFrom(ctx)."
+
+    depguard:
+      rules:
+        # 1. Forbid go-zero sqlx globally (project standardizes on GORM)
+        forbid-sqlx:
+          files:
+            - "$all"
+          deny:
+            - pkg: "github.com/zeromicro/go-zero/core/stores/sqlx"
+              desc: "Project uses GORM only; go-zero sqlx is forbidden."
+
+        # 2. Handler layer: protocol adapter only
+        handler-layer:
+          files:
+            - "**/internal/handler/**"
+          deny:
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/service"
+              desc: "handler must call logic, never service directly."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/repo"
+              desc: "handler must not import repo."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/dao"
+              desc: "handler must not import dao."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/model"
+              desc: "handler must not import DB model (PO)."
+            - pkg: "gorm.io/gorm"
+              desc: "handler must not import gorm."
+
+        # 2b. Handler production code speaks types only; test files are exempt for stubbing ServiceContext.
+        handler-domain:
+          files:
+            - "**/internal/handler/**"
+            - "!$test"
+          deny:
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/domain"
+              desc: "handler must speak types only; domain flows between logic, service and repo."
+
+        # 3. Logic layer: API adapter & types <-> domain conversion only
+        logic-layer:
+          files:
+            - "**/internal/logic/**"
+          deny:
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/repo"
+              desc: "logic must call service, never repo directly."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/dao"
+              desc: "logic must not import dao."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/model"
+              desc: "logic must not import DB model (PO)."
+            - pkg: "gorm.io/gorm"
+              desc: "logic must not import gorm."
+
+        # 4. Service layer: domain logic & transaction boundary (no HTTP DTO / DAO / GORM)
+        service-layer:
+          files:
+            - "**/internal/service/**"
+          deny:
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/types"
+              desc: "service must not depend on HTTP DTO (internal/types)."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/dao"
+              desc: "service must go through repo, never dao directly."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/model"
+              desc: "service must use domain types, never DB model (PO)."
+            - pkg: "gorm.io/gorm"
+              desc: "service must not import gorm (use domain.UnitOfWork for transactions)."
+
+        # 5. Repo layer: domain repository (no HTTP DTO / service / direct GORM)
+        repo-layer:
+          files:
+            - "**/internal/repo/**"
+          deny:
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/types"
+              desc: "repo must not depend on HTTP DTO (internal/types)."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/service"
+              desc: "repo must not import service."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/logic"
+              desc: "repo must not import logic."
+            - pkg: "gorm.io/gorm"
+              desc: "repo must not operate gorm directly; delegate DB queries to dao."
+
+        # 6. DAO layer: single-table GORM only (no upward dependencies)
+        dao-layer:
+          files:
+            - "**/internal/dao/**"
+          deny:
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/repo"
+              desc: "dao must not import repo."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/service"
+              desc: "dao must not import service."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/logic"
+              desc: "dao must not import logic."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/handler"
+              desc: "dao must not import handler."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/types"
+              desc: "dao must not import HTTP DTO (internal/types)."
+
+        # 7. Domain core: pure Go stdlib only (zero framework / ORM / outer-layer imports)
+        domain-layer:
+          files:
+            - "**/internal/domain/**"
+          deny:
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/handler"
+              desc: "domain core must have zero outer-layer dependencies."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/logic"
+              desc: "domain core must have zero outer-layer dependencies."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/service"
+              desc: "domain core must have zero outer-layer dependencies."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/repo"
+              desc: "domain core must have zero outer-layer dependencies."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/dao"
+              desc: "domain core must have zero outer-layer dependencies."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/types"
+              desc: "domain core must not import HTTP DTO (internal/types)."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/model"
+              desc: "domain core must not import DB model (PO)."
+            - pkg: "gorm.io/gorm"
+              desc: "domain core must remain pure Go; gorm is forbidden."
+            - pkg: "github.com/zeromicro/go-zero"
+              desc: "domain core must remain pure Go; go-zero is forbidden."
+
+        # 8. Shared packages: adapters may implement domain interfaces, never depend on layers or DTO/PO
+        pkg-layer:
+          files:
+            - "**/internal/pkg/**"
+          deny:
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/types"
+              desc: "shared packages must not depend on HTTP DTO (internal/types)."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/model"
+              desc: "shared packages must not import DB model (PO)."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/handler"
+              desc: "shared packages must not import the handler layer."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/logic"
+              desc: "shared packages must not import the logic layer."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/service"
+              desc: "shared packages must not import the service layer."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/repo"
+              desc: "shared packages must not import the repo layer."
+            - pkg: "github.com/mymikasa/gozero-agent-kit/examples/order-api/internal/dao"
+              desc: "shared packages must not import the dao layer."
+
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+    rules:
+      # Allow context.Background()/TODO() in tests and top-level startup/wiring entrypoints.
+      - path: '(_test\.go$|^[^/\\]+\.go$|^cmd/|^internal/svc/)'
+        linters:
+          - forbidigo
+
+formatters:
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

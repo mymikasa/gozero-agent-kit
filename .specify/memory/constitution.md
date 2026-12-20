@@ -24,7 +24,7 @@ All request execution and package dependencies MUST flow strictly top-down:
 - **`internal/service/`**: Core business rules, domain orchestration, and **database transaction boundaries**. **MUST NOT** import `internal/types`, `internal/dao`, or `gorm.io/gorm`.
 - **`internal/repo/`**: Domain repository (multi-source orchestration such as Redis cache + MySQL `dao`, multi-table assembly, `domain <-> model` conversion). **MUST NOT** import `gorm.io/gorm` or `internal/types`.
 - **`internal/dao/`**: Single-table GORM data access (one DAO per table). The **only** business layer permitted to import `gorm.io/gorm`. **MUST NOT** access Redis, call external APIs, or contain business branching.
-- **`internal/pkg/`**: Shared infrastructure adapters (e.g. `tx`, `db`, `errs`, `hasher`, `jwtx`, `mail`). May import `internal/domain` to implement domain interfaces or map domain errors; **MUST NOT** import `internal/types`, `internal/model`, or any of the five business layers (`handler`/`logic`/`service`/`repo`/`dao`).
+- **`internal/pkg/`**: Shared infrastructure adapters (e.g. `db`, `errs`, `hasher`, `jwtx`, `mail`). May import `internal/domain` to implement domain interfaces or map domain errors; **MUST NOT** import `internal/types`, `internal/model`, or any of the five business layers (`handler`/`logic`/`service`/`repo`/`dao`).
 - **`internal/svc/`**: Dependency wiring only (strictly bottom-up: `DAO -> Repo -> Service`). Zero business logic.
 
 ### Interface-Driven Cross-Layer Interaction
@@ -46,8 +46,8 @@ All request execution and package dependencies MUST flow strictly top-down:
 ---
 
 ## Principle IV — Data Integrity, GORM Safety & Transactions
-1. **Context & Transaction Propagation**: Every GORM query in `dao` MUST obtain `*gorm.DB` via `tx.GetDB(ctx, d.db)`.
-2. **Transaction Boundary**: Multi-table writes MUST open transactions in `service` via `txManager.Transaction(ctx, ...)` and propagate `txCtx`. External HTTP calls, MQ publishes, or heavy CPU work inside a DB transaction callback are forbidden.
+1. **Unit of Work (UoW)**: Define `UnitOfWork.Do(ctx, fn)` and focused `TxRepositories` interfaces in `domain`. `repo` implements the UoW and builds fresh repositories per callback from single-table DAOs bound to the same `txDB` by a DAO transaction interface. Only the DAO layer handles GORM transactions. Every single-table operation MUST use `d.db.WithContext(ctx)`. Never pass transaction handles in `context`.
+2. **Transaction boundary**: Ordinary reads and independent single writes may use regular repositories. For multi-table writes and other atomic operations the outermost `service` MUST call `uow.Do(ctx, ...)`. Use only callback-provided repositories, pass the request `ctx` through and return errors. Report success only after `Do` succeeds. Never open a nested independent transaction, reuse transaction-bound repositories or DAOs outside the callback, call external HTTP/RPC services, publish MQ messages or perform heavy CPU work in the transaction.
 3. **Zero-Value Update Safety**: Updating struct fields that may hold zero values (`0`, `false`, `""`) MUST use `.Select(...).Updates(...)` or `map[string]any`.
 4. **Error Mapping**: `dao` MUST map `gorm.ErrRecordNotFound` (via `errors.Is`) to `domain` sentinel errors. Raw SQL/GORM errors MUST never leak to HTTP clients.
 5. **Query & Schema Safety**:

@@ -7,11 +7,13 @@
 - **项目宪法**：`.specify/memory/constitution.md`（中/英双语，支持 Spec Kit Constitution Check）
 - **全局入口**：`AGENTS.md`（极简常驻规则 + 分级 SDD 路由表）
 - **三个专业 Skills**（中/英双语）：
-  - `add-gozero-api`：新增/修改 API 五层落地 SOP、黄金样板、GORM 事务参考与自检清单
+  - `add-gozero-api`：新增/修改 API 五层落地 SOP、黄金样板、GORM 工作单元（UoW）参考与自检清单
   - `go-unit-test`：分层测试策略、接口 Stub/Mock、并发夹具安全与集成测试隔离
   - `go-docker-compose`：多阶段构建、非 root、优雅停机、Compose v2 健康检查与密钥隔离
 - **L3 确定性门禁**：`.golangci.yml`（v2 格式：9 条 `depguard` + `paralleltest` + `nolintlint` + `forbidigo` + `thelper` + `build-tags: [integration]`）与 `Makefile`
 - **小型需求 SDD 模板**：`docs/sdd/_template.md`
+- **可编译示例**：`examples/order-api/` —— 黄金样板拆成的独立 Go module（不随安装器进入业务仓库）；`make check` 验证样板能通过套件自身的门禁，`make gate-check` 用故意越界的夹具验证门禁确实会报
+- **自检 CI**：`.github/workflows/ci.yml` —— 每次 push / pull request 自动对示例执行 `make check`、SQLite 事务集成测试和 `make gate-check` 等自检，改了样板或门禁配置而没同步时 CI 失败
 
 ---
 

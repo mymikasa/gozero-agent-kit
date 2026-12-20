@@ -19,7 +19,7 @@ Focus unit testing effort where business risk is highest, and isolate DB-depende
 | Layer | Priority | Default `go test`? | What & How to Test |
 | :--- | :--- | :--- | :--- |
 | **`internal/domain/`** | **Required** | Yes (zero I/O) | Test all pure entity/VO methods, state transitions, and invariants directly. |
-| **`internal/service/`** | **Required** | Yes (zero I/O) | Core test layer: validate business rules, auth/tenant ownership checks, error mapping, idempotency, and transaction commit/rollback paths using stub/mock `domain.*Repo` and no-op/failing `tx.Manager`. |
+| **`internal/service/`** | **Required** | Yes (zero I/O) | Use `domain.*Repo` and `domain.UnitOfWork` stubs for business rules, auth/tenant isolation, idempotency and error mapping. Check that validation failures bypass the UoW, repository errors leave the callback and commit failures suppress success results. Verify actual commit and rollback in integration tests. |
 | **`internal/repo/`** | **When stateful** | Yes (zero I/O) | Required whenever the repo orchestrates Redis cache or multi-table assembly: inject stub `dao.*DAO` interfaces (and fake/in-memory cache) to test `model <-> domain` mapping, cache hit/miss backfill, and cache-delete failure degradation. |
 | **`internal/logic/`** | **When non-trivial** | Yes (zero I/O) | Inject stub `service.*Service` interfaces into `svc.ServiceContext` to verify `types <-> domain` conversion and error propagation. |
 | **`internal/handler/`** | **Protocol checks** | Yes (zero I/O) | Use `net/http/httptest` (`NewRequest` + `NewRecorder`) with mocked `ServiceContext` to test `httpx.Parse`, auth context extraction, HTTP status codes, and JSON payloads. |

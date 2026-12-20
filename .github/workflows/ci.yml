@@ -1,0 +1,64 @@
+# gozero-agent-kit 自检流水线：证明套件自带的黄金样板能通过套件自己的门禁，且门禁对越界代码确实会报。
+# 只检查 examples/order-api（套件根目录没有 Go 代码，也没有 go.mod）。
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# 同一引用上的新推送取消尚未结束的旧运行
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 升级时只改这里。
+  # GO_VERSION 不低于 examples/order-api/go.mod 的 go 指令；GOTOOLCHAIN=local 保证实际使用的就是它，
+  # 不会因为依赖要求更高的版本而被自动换成别的工具链。
+  GO_VERSION: '1.27'
+  GOTOOLCHAIN: local
+  # golangci-lint 写小版本，由官方 action 解析为该系列的最新补丁版。
+  GOLANGCI_LINT_VERSION: 'v2.16'
+
+jobs:
+  example:
+    name: Golden example gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: examples/order-api
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      # 只安装不运行：lint 统一经由 make 执行，保证 CI 与本地跑的是同一条命令
+      - name: Install golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          install-only: true
+
+      - name: Verify go.mod / go.sum are tidy
+        run: go mod tidy -diff
+
+      - name: Run the kit gate on the example (vet + lint + test)
+        run: make check
+
+      - name: Verify UoW commit and rollback with SQLite
+        run: make test-integration
+
+      # 换成套件根目录 Makefile（即安装进业务仓库的那份）的 check 原样再跑一遍
+      - name: Run the kit's own Makefile gate on the example
+        run: make kit-check
+
+      - name: Prove the gate reports violations
+        run: make gate-check

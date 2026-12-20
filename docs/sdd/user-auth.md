@@ -90,7 +90,7 @@ CREATE TABLE `users` (
 ### 3.2 `model` 与 `dao` 约束
 - `internal/model/user.go`：定义 `UserPO`，字段与 `users` 表 1:1 映射。
 - `internal/dao/user_dao.go`：
-  - `Create(ctx, po)`：使用 `tx.GetDB(ctx, d.db)`；若触发数据库唯一键冲突（如 `errors.Is(err, gorm.ErrDuplicatedKey)` 或 MySQL `1062`），必须映射为 `domain.ErrEmailAlreadyExists`。
+  - `Create(ctx, po)`：使用 `d.db.WithContext(ctx)`；若触发数据库唯一键冲突（如 `errors.Is(err, gorm.ErrDuplicatedKey)` 或 MySQL `1062`），必须映射为 `domain.ErrEmailAlreadyExists`。
   - `FindByEmail(ctx, email)`：查无记录时映射 `gorm.ErrRecordNotFound` 为 `domain.ErrUserNotFound`。
 
 ---
@@ -117,7 +117,7 @@ CREATE TABLE `users` (
   3. 调用 `passwordHasher.Compare(user.PasswordHash, password)`：不匹配返回 `domain.ErrInvalidCredentials`。
   4. 检查 `user.IsActive()`：若已禁用返回 `domain.ErrUserDisabled`。
   5. 调用 `tokenSigner.Sign(user.ID)` 签发 JWT（使用配置中的 `AccessSecret` 与 `AccessExpire`），返回登录结果。
-- **事务与缓存**：本期均为单表操作，无需跨表事务，无需引入 Redis 缓存。
+- **事务与缓存**：本期各操作可独立执行，直接注入普通仓储，无需 UoW，无需引入 Redis 缓存。
 - **安全红线**：任何日志、错误消息、HTTP 响应结构体中，**严禁出现明文 `password` 或 `password_hash`**。
 
 ---

@@ -24,7 +24,7 @@
 - **`internal/service/`**：核心业务规则、领域编排与**数据库事务边界**。**严禁**引入 `internal/types`、`internal/dao` 或 `gorm.io/gorm`。
 - **`internal/repo/`**：领域仓储层（负责 Redis 缓存 + MySQL `dao` 多数据源编排、多表聚合组装、`domain <-> model` 转换）。**严禁**引入 `gorm.io/gorm` 或 `internal/types`。
 - **`internal/dao/`**：单表纯 GORM 访问层（一表一 DAO），是业务代码中**唯一允许引入 `gorm.io/gorm` 的层**。**严禁**操作 Redis、调用外部接口或编写业务分支判断。
-- **`internal/pkg/`**：共享基础设施适配器层（如 `tx`、`db`、`errs`、`hasher`、`jwtx`、`mail`）。允许引入 `internal/domain` 以实现领域接口或映射领域错误；**严禁**引入 `internal/types`、`internal/model` 及五层业务包（`handler`/`logic`/`service`/`repo`/`dao`）。
+- **`internal/pkg/`**：共享基础设施适配器层（如 `db`、`errs`、`hasher`、`jwtx`、`mail`）。允许引入 `internal/domain` 以实现领域接口或映射领域错误；**严禁**引入 `internal/types`、`internal/model` 及五层业务包（`handler`/`logic`/`service`/`repo`/`dao`）。
 - **`internal/svc/`**：纯依赖装配层（严格按 `DAO -> Repo -> Service` 自底向上直线装配），严禁包含业务逻辑。
 
 ### 层间面向接口交互原则
@@ -46,8 +46,8 @@
 ---
 
 ## 原则 IV — 数据一致性、GORM 安全与事务边界
-1. **上下文与事务透传**：`dao` 中每一次 GORM 操作必须通过 `tx.GetDB(ctx, d.db)` 获取连接。
-2. **事务边界**：多表写入必须在 `service` 层通过 `txManager.Transaction(ctx, ...)` 开启事务并透传 `txCtx`。严禁在数据库事务回调内发起外部 HTTP/RPC 调用、同步发送 MQ 消息或执行重 CPU 任务。
+1. **工作单元（Unit of Work，UoW）**：在 `domain` 定义 `UnitOfWork.Do(ctx, fn)` 和按业务范围划分的 `TxRepositories` 接口。`repo` 实现工作单元，通过 DAO 事务接口取得绑定同一 `txDB` 的单表 DAO，并为每次回调新建仓储。只有 DAO 层操作 GORM 事务。所有单表操作统一使用 `d.db.WithContext(ctx)`，禁止通过 `context` 传递事务对象。
+2. **事务边界**：普通查询和独立单条写入可直接使用普通仓储。多表写入及其他要求原子性的操作必须由最外层 `service` 调用 `uow.Do(ctx, ...)`。回调中只使用传入的仓储，向下传递请求 `ctx`，遇错返回。仅在 `Do` 成功后返回业务成功结果。禁止嵌套开启独立事务、在回调外使用事务仓储或 DAO、在事务中进行外部 HTTP/RPC 调用、发布 MQ 消息或执行重 CPU 任务。
 3. **零值更新安全**：更新可能包含零值（`0`、`false`、`""`）的结构体字段时，必须使用 `.Select(...).Updates(...)` 或 `map[string]any`。
 4. **错误映射**：`dao` 层必须通过 `errors.Is(err, gorm.ErrRecordNotFound)` 将未找到错误映射为 `domain` 哨兵错误；严禁把原始 SQL/GORM 报错泄露给前端。
 5. **查询与表结构安全**：

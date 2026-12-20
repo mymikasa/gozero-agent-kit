@@ -32,7 +32,7 @@ Before writing code, inspect the existing repository so generated code matches l
 1. Read `go.mod` to confirm the exact module path and Go version.
 2. Locate existing implementations of:
    - Error handling / `httpx.SetErrorHandlerCtx` mapping
-   - GORM transaction context helper (e.g. `internal/pkg/tx`)
+   - Unit of Work (UoW) contract, repository implementation and DAO transaction wiring (`internal/domain`, `internal/repo`, `internal/dao`)
    - One existing golden-reference endpoint across `handler`, `logic`, `service`, `repo`, `dao`, `domain`, and `model`
 3. Check whether the target module is managed via `api/*.api` + `goctl` or maintained manually (inspect `api/`, `Makefile`, and recent git history of `internal/handler/routes.go`).
 4. **Escalation check**: Stop and confirm with the user before proceeding if the task requires:
@@ -84,22 +84,22 @@ Implement in this order:
 2. **`internal/dao/` (Single-Table GORM Access)**
    - One DAO per table; this is the **only** business layer allowed to import `gorm.io/gorm`.
    - Expose a focused interface (e.g. `OrderDAO`) implemented by an unexported/concrete struct with `var _ OrderDAO = (*orderDAO)(nil)`.
-   - Always obtain `*gorm.DB` with context/transaction propagation (e.g. `tx.GetDB(ctx)` or `d.db.WithContext(ctx)`).
+   - Use `d.db.WithContext(ctx)` for every single-table operation. The DAO transaction adapter uses GORM `Transaction` to bind all participating DAOs to one `txDB` and exposes only DAO interfaces.
    - Map `gorm.ErrRecordNotFound` to the corresponding `domain` sentinel error (e.g. `domain.ErrOrderNotFound`) via `errors.Is`.
    - Never access Redis, call external APIs, or put business branching in `dao`.
 
 3. **`internal/domain/` (Zero-Dependency Core)**
-   - Define domain entities, value objects, pure in-memory business methods (e.g. `CanCancel()`), sentinel errors, and the `Repo` interface (if the repo defines interfaces in `domain`; otherwise follow local convention in `service`).
+   - Define entities, value objects, pure methods (e.g. `CanCancel()`), sentinel errors and repository interfaces. Add `UnitOfWork` and focused `TxRepositories` interfaces when needed.
    - **Hard constraint**: `internal/domain` must import only Go stdlib (never `gorm`, `go-zero`, `types`, `model`, or outer `internal/*` packages).
 
 4. **`internal/repo/` (Domain Repository)**
    - Implement `domain.*Repo` (with `var _ domain.OrderRepo = (*orderRepo)(nil)`), injecting DAO dependencies via **interfaces** (never concrete `*dao.Xxx` structs).
-   - Own all `model <-> domain` conversions, cache (Redis) orchestration, and multi-table assembly.
+   - Own `model <-> domain` conversion, cache orchestration and multi-table assembly. Implement `domain.UnitOfWork` by constructing fresh repositories per callback via the DAO transaction interface.
    - Never import `gorm.io/gorm` or write raw SQL in `repo`.
 
 5. **`internal/service/` (Business Rules & Transaction Boundary)**
-   - Expose a focused service interface (e.g. `OrderService`) implemented with `var _ OrderService = (*orderService)(nil)`; inject `domain.*Repo` and `tx.Manager` interfaces.
-   - Open transactions here via the project's transaction manager (`txManager.Transaction(ctx, ...)`), passing `txCtx` down to `repo` -> `dao`.
+   - Expose a focused interface (e.g. `OrderService`) with `var _ OrderService = (*orderService)(nil)`. Inject regular `domain.*Repo` or `domain.UnitOfWork` interfaces as needed.
+   - Ordinary reads and independent single writes may use regular repositories. The outermost service calls `uow.Do(ctx, ...)` for multi-table writes and other atomic operations. Use only the supplied repositories, pass the request `ctx` and propagate errors. Never open a nested independent transaction or retain scoped repositories.
    - Never invoke external HTTP/MQ calls inside a DB transaction callback.
    - Never import `internal/types`, `internal/dao`, or `gorm.io/gorm`.
 
@@ -122,7 +122,7 @@ Implement in this order:
 
 Follow the full unit testing standard in [go-unit-test](../go-unit-test/SKILL.md):
 1. Add table-driven unit tests (`package <pkg>_test`, `t.Parallel()`) for new `domain` and `service` logic (and `repo` when caching/multi-table assembly is present), mapping every SDD/spec Acceptance Case 1:1 to a `t.Run` subtest.
-2. Cover happy path, invalid input, not-found/cross-tenant isolation, state/conflict errors, and transaction rollback / side-effect assertions using lightweight interface stubs and no-op/failing `tx.Manager`.
+2. Use repository and `domain.UnitOfWork` stubs to cover success, invalid input, not-found/cross-tenant isolation, conflicts and begin/write/commit failures. Assert callback errors and side effects. Verify actual commit and rollback in integration tests.
 3. Never use `go-sqlmock` on `dao`; isolate real DB tests behind `//go:build integration`.
 
 ---

@@ -17,7 +17,8 @@
 - [ ] 跨层依赖（`logic -> service`、`service -> repo`、`repo -> dao`、`svc.ServiceContext`）均通过接口交互，且每个实现包含编译期断言 `var _ Iface = (*Impl)(nil)`。
 
 ## Go、GORM 与并发卫生
-- [ ] `dao` 层所有查询均通过 `tx.GetDB(ctx, d.db)` 透传上下文，并将 `gorm.ErrRecordNotFound` 映射为 `domain` 错误。
+- [ ] 单表 DAO 统一使用 `d.db.WithContext(ctx)`，将 `gorm.ErrRecordNotFound` 映射为 `domain` 错误。
+- [ ] 多表写入由最外层 Service 调用 `uow.Do`，所有参与的 DAO 绑定同一 `txDB`。只使用回调提供的仓储，错误向外返回，禁止嵌套独立事务或在回调外复用仓储。
 - [ ] 涉及零值的 GORM 更新均使用了 `Select(...)` 或 `map[string]any`。
 - [ ] 数据库事务回调内不存在外部 HTTP / MQ 调用。
 - [ ] 请求链路中无裸 `go func()`；异步后台任务均使用 `threading.GoSafeCtx` + `contextx.ValueOnlyFrom(ctx)` + 独立超时。

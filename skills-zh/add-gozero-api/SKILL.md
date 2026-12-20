@@ -33,7 +33,7 @@ description: >-
 1. 阅读 `go.mod`，确认真实的 module 路径与 Go 版本。
 2. 定位仓库中已有的标准实现：
    - 全局错误码与 `httpx.SetErrorHandlerCtx` 映射位置
-   - GORM 事务透传封装（如 `internal/pkg/tx`）
+   - UoW 接口、仓储实现与 DAO 事务装配（`internal/domain`、`internal/repo`、`internal/dao`）
    - 一条现有的黄金样板链路（`handler` / `logic` / `service` / `repo` / `dao` / `domain` / `model`）
 3. 确认目标模块是由 `api/*.api` + `goctl` 托管，还是手工维护（检查 `api/`、`Makefile` 及 `internal/handler/routes.go` 的最近改动）。
 4. **升级确认红线**：遇到以下任一情况，**先停下来向人工确认后再动代码**：
@@ -85,22 +85,22 @@ handler -> logic --(types <-> domain)--> service -> repo --(domain <-> model)-->
 2. **`internal/dao/`（单表纯 GORM 访问层）**
    - 一表一 DAO；这是业务代码中**唯一允许 import `gorm.io/gorm` 的层**。
    - 对外暴露精简接口（如 `OrderDAO`），由未导出/具体结构体实现并加编译期断言 `var _ OrderDAO = (*orderDAO)(nil)`。
-   - 所有数据库操作必须通过事务上下文助手获取 `*gorm.DB`（如 `tx.GetDB(ctx, d.db)`），禁止裸用 `d.db` 或新建 `context.Background()`。
+   - 单表读写统一使用 `d.db.WithContext(ctx)`。事务适配器通过 GORM `Transaction` 将同一个 `txDB` 注入参与本次操作的各个 DAO，只向上暴露 DAO 接口。
    - 必须通过 `errors.Is(err, gorm.ErrRecordNotFound)` 将未找到错误映射为 `domain` 哨兵错误（如 `domain.ErrOrderNotFound`）。
    - 禁止在 `dao` 中操作 Redis、调外部接口或编写业务分支判断。
 
 3. **`internal/domain/`（零框架依赖核心内核）**
-   - 定义领域实体、值对象、纯内存业务方法（如 `CanCancel()`）、领域哨兵错误以及仓储接口（若仓库约定接口放 `service`，则遵循本地约定）。
+   - 定义领域实体、值对象、纯内存业务方法（如 `CanCancel()`）、哨兵错误和仓储接口。按需定义 `UnitOfWork` 与面向当前业务的 `TxRepositories` 接口。
    - **铁律**：`internal/domain` 只能 import Go 标准库，严禁引入 `gorm`、`go-zero`、`types`、`model` 或任何外层 `internal/*` 包。
 
 4. **`internal/repo/`（领域仓储层）**
    - 实现 `domain.*Repo` 接口（带 `var _ domain.OrderRepo = (*orderRepo)(nil)`），通过 **DAO 接口**注入下层依赖（禁止直接依赖具体 `*dao.Xxx` 结构体）。
-   - 负责所有 `model <-> domain` 转换、Redis 缓存编排与多表数据组装。
+   - 负责 `model <-> domain` 转换、Redis 缓存编排与多表数据组装。实现 `domain.UnitOfWork` 时，通过 DAO 事务接口为每次回调构造独立的事务仓储集合。
    - 禁止 import `gorm.io/gorm` 或在 `repo` 中直接写 SQL。
 
 5. **`internal/service/`（核心业务规则与事务边界）**
-   - 对外暴露精简服务接口（如 `OrderService`）并加 `var _ OrderService = (*orderService)(nil)`；通过 `domain.*Repo` 和 `tx.Manager` 接口注入下层依赖。
-   - 多表写操作必须在此层通过事务管理器（`txManager.Transaction(ctx, ...)`）开启事务，并将 `txCtx` 透传给 `repo` -> `dao`。
+   - 暴露精简服务接口（如 `OrderService`），加 `var _ OrderService = (*orderService)(nil)`。根据用例注入普通 `domain.*Repo` 或 `domain.UnitOfWork` 接口。
+   - 普通查询和独立单条写入可直接用普通仓储。多表写入或其他原子操作由最外层 Service 调用 `uow.Do(ctx, ...)`。回调内只用传入的 `repos`，传递请求 `ctx` 并返回错误。禁止嵌套开启独立事务或把事务仓储带出回调。
    - **严禁**在数据库事务回调函数内发起外部 HTTP/RPC/MQ 调用。
    - 禁止 import `internal/types`、`internal/dao` 或 `gorm.io/gorm`。
 
@@ -123,7 +123,7 @@ handler -> logic --(types <-> domain)--> service -> repo --(domain <-> model)-->
 
 严格遵循 [go-unit-test](../go-unit-test/SKILL.md) 单元测试规范：
 1. 为新增的 `domain` 与 `service` 逻辑（及含缓存/多表组装的 `repo`）补充黑盒表格驱动单测（`package <pkg>_test`、`t.Parallel()`），将 SDD/spec 验收用例表的每一行 1:1 映射为 `t.Run` 子用例。
-2. 使用轻量接口 Stub 与 `tx.Manager` 替身覆盖正常主路径、非法入参、不存在/跨租户隔离、状态冲突与事务回滚路径，并断言关键副作用。
+2. 用仓储和 `domain.UnitOfWork` 替身覆盖正常路径、非法入参、不存在/跨租户隔离、状态冲突及开启、写入、提交失败，断言回调错误和关键副作用。用集成测试验证实际提交与回滚。
 3. 严禁对 `dao` 使用 `go-sqlmock` 硬匹配 GORM SQL；真实数据库测试统一通过 `//go:build integration` 隔离。
 
 ---

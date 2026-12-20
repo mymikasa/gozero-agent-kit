@@ -2,9 +2,11 @@
 
 在编写或修改 `internal/dao/`、`internal/repo/` 或 `internal/service/` 事务逻辑时，须严格遵守以下规范：
 
-## 1. 上下文与事务透传
-- `internal/dao/` 中的每一次 GORM 操作都**必须**以 `tx.GetDB(ctx, d.db)` 开头（严禁裸用 `d.db`，严禁在内部新建 `context.Background()`）。
-- 多表写事务统一在 `internal/service/` 中通过 `txManager.Transaction(ctx, func(txCtx context.Context) error { ... })` 开启，并向下透传 `txCtx`。
+## 1. 工作单元（Unit of Work）
+- 普通查询和独立单条写入可使用普通仓储。单表 DAO 始终通过 `d.db.WithContext(ctx)` 使用注入的连接，`ctx` 只承载请求信息。
+- 多表写入及其他原子操作由最外层 `service` 调用 `uow.Do(ctx, func(repos domain.TxRepositories) error { ... })`。内部方法接收回调提供的仓储接口和请求 `ctx`，禁止使用普通仓储、嵌套独立事务或让事务仓储逃出回调。
+- `domain` 定义接口，`repo` 实现 UoW。DAO 事务适配器用 `db.WithContext(ctx).Transaction(...)` 将同一 `txDB` 注入各单表 DAO。`repo` 用这些 DAO 为本次回调装配仓储。单次 UoW 只覆盖同一数据源。
+- 保留回调错误以触发回滚。`Do` 还可能在提交时失败，必须检查其返回值后才能返回订单号等成功结果。
 - **数据库事务回调内严禁执行以下操作**：
   - 发起外部 HTTP / RPC 调用
   - 同步发送 MQ 消息（请改用本地消息表 Outbox 或事务提交后再发）
@@ -15,15 +17,15 @@ GORM 的 `Updates(structVal)` 会静默忽略结构体中的零值字段（`0`�
 
 - **禁止写法**：
   ```go
-  db.Model(&model.OrderPO{}).Where("id = ?", id).Updates(&model.OrderPO{Status: 0})
+  d.db.WithContext(ctx).Model(&model.OrderPO{}).Where("id = ?", id).Updates(&model.OrderPO{Status: 0})
   ```
 - **正确写法（二选一）**：
   ```go
   // 方式 A：显式 Select 指定更新列
-  db.Model(&model.OrderPO{}).Where("id = ?", id).Select("status").Updates(&model.OrderPO{Status: 0})
+  d.db.WithContext(ctx).Model(&model.OrderPO{}).Where("id = ?", id).Select("status").Updates(&model.OrderPO{Status: 0})
 
   // 方式 B：使用 map[string]any
-  db.Model(&model.OrderPO{}).Where("id = ?", id).Updates(map[string]any{"status": 0})
+  d.db.WithContext(ctx).Model(&model.OrderPO{}).Where("id = ?", id).Updates(map[string]any{"status": 0})
   ```
 
 ## 3. 错误映射与 Handle-Once 原则

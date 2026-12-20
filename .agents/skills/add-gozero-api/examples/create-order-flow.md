@@ -1,49 +1,26 @@
 # Golden Reference Example: Create & Get Order (5-Layer + Domain + GORM)
 
-This reference demonstrates exact layer responsibilities, conversions, error handling, transaction propagation, and unit testing. Adapt package paths (`<module>`) and helper names to match the target repository.
+This reference demonstrates exact layer responsibilities, conversions, error handling, transaction-scoped repositories, and unit testing. Adapt package paths (`<module>`) and helper names to match the target repository.
 
 ---
 
-## 1. Transaction Context Helper (`internal/pkg/tx/tx.go`)
+## 1. Unit of Work contract (`internal/domain/unit_of_work.go`)
 
-Keeps `gorm.io/gorm` out of `service` and `repo` while propagating transactions cleanly into `dao`:
+The outer service chooses which operations must commit together. Only the repositories supplied to the callback participate in the transaction. Never retain them after it returns. Ordinary reads can use a regular injected repository.
 
 ```go
-package tx
+package domain
 
-import (
-	"context"
+import "context"
 
-	"gorm.io/gorm"
-)
-
-type txKey struct{}
-
-type Manager interface {
-	Transaction(ctx context.Context, fn func(txCtx context.Context) error) error
+// UnitOfWork 在回调成功且事务提交后才返回 nil。
+type UnitOfWork interface {
+	Do(ctx context.Context, fn func(TxRepositories) error) error
 }
 
-type GormManager struct {
-	db *gorm.DB
-}
-
-func NewGormManager(db *gorm.DB) *GormManager {
-	return &GormManager{db: db}
-}
-
-func (m *GormManager) Transaction(ctx context.Context, fn func(txCtx context.Context) error) error {
-	return m.db.WithContext(ctx).Transaction(func(txDB *gorm.DB) error {
-		return fn(context.WithValue(ctx, txKey{}, txDB))
-	})
-}
-
-// GetDB returns the active transaction *gorm.DB if present in ctx,
-// otherwise falls back to defaultDB with ctx attached.
-func GetDB(ctx context.Context, defaultDB *gorm.DB) *gorm.DB {
-	if txDB, ok := ctx.Value(txKey{}).(*gorm.DB); ok && txDB != nil {
-		return txDB.WithContext(ctx)
-	}
-	return defaultDB.WithContext(ctx)
+// TxRepositories 仅在当前回调内有效，禁止缓存或跨协程使用。
+type TxRepositories interface {
+	Order() OrderRepo
 }
 ```
 
@@ -160,7 +137,6 @@ import (
 
 	"<module>/internal/domain"
 	"<module>/internal/model"
-	"<module>/internal/pkg/tx"
 	"gorm.io/gorm"
 )
 
@@ -180,7 +156,7 @@ func NewOrderDAO(db *gorm.DB) OrderDAO {
 }
 
 func (d *orderDAO) Create(ctx context.Context, po *model.OrderPO) error {
-	if err := tx.GetDB(ctx, d.db).Create(po).Error; err != nil {
+	if err := d.db.WithContext(ctx).Create(po).Error; err != nil {
 		return fmt.Errorf("dao create order: %w", err)
 	}
 	return nil
@@ -188,7 +164,7 @@ func (d *orderDAO) Create(ctx context.Context, po *model.OrderPO) error {
 
 func (d *orderDAO) FindByID(ctx context.Context, tenantID, id int64) (*model.OrderPO, error) {
 	var po model.OrderPO
-	err := tx.GetDB(ctx, d.db).
+	err := d.db.WithContext(ctx).
 		Where("tenant_id = ? AND id = ?", tenantID, id).
 		First(&po).Error
 	if err != nil {
@@ -209,7 +185,6 @@ import (
 	"fmt"
 
 	"<module>/internal/model"
-	"<module>/internal/pkg/tx"
 	"gorm.io/gorm"
 )
 
@@ -232,7 +207,7 @@ func (d *orderItemDAO) BatchCreate(ctx context.Context, items []*model.OrderItem
 	if len(items) == 0 {
 		return nil
 	}
-	if err := tx.GetDB(ctx, d.db).Create(&items).Error; err != nil {
+	if err := d.db.WithContext(ctx).Create(&items).Error; err != nil {
 		return fmt.Errorf("dao batch create order items: %w", err)
 	}
 	return nil
@@ -240,13 +215,46 @@ func (d *orderItemDAO) BatchCreate(ctx context.Context, items []*model.OrderItem
 
 func (d *orderItemDAO) ListByOrderID(ctx context.Context, orderID int64) ([]*model.OrderItemPO, error) {
 	var items []*model.OrderItemPO
-	err := tx.GetDB(ctx, d.db).
+	err := d.db.WithContext(ctx).
 		Where("order_id = ?", orderID).
 		Find(&items).Error
 	if err != nil {
 		return nil, fmt.Errorf("dao list order items order_id=%d: %w", orderID, err)
 	}
 	return items, nil
+}
+```
+
+`internal/dao/order_transaction.go` binds both single-table DAOs to the same `txDB`. GORM handles commit and rollback.
+
+```go
+package dao
+
+import (
+	"context"
+
+	"gorm.io/gorm"
+)
+
+// OrderTransaction 只负责把本次事务绑定到各单表 DAO，避免向上层暴露 GORM。
+type OrderTransaction interface {
+	Run(ctx context.Context, fn func(OrderDAO, OrderItemDAO) error) error
+}
+
+type orderTransaction struct {
+	db *gorm.DB
+}
+
+var _ OrderTransaction = (*orderTransaction)(nil)
+
+func NewOrderTransaction(db *gorm.DB) OrderTransaction {
+	return &orderTransaction{db: db}
+}
+
+func (tr *orderTransaction) Run(ctx context.Context, fn func(OrderDAO, OrderItemDAO) error) error {
+	return tr.db.WithContext(ctx).Transaction(func(txDB *gorm.DB) error {
+		return fn(NewOrderDAO(txDB), NewOrderItemDAO(txDB))
+	})
 }
 ```
 
@@ -337,11 +345,50 @@ func (r *orderRepo) FindByID(ctx context.Context, tenantID, orderID int64) (*dom
 }
 ```
 
+`internal/repo/unit_of_work.go` constructs fresh repositories per callback. Never put database handles in `ctx` or open an independent transaction inside the callback.
+
+```go
+package repo
+
+import (
+	"context"
+
+	"<module>/internal/dao"
+	"<module>/internal/domain"
+)
+
+type unitOfWork struct {
+	transaction dao.OrderTransaction
+}
+
+type txRepositories struct {
+	order domain.OrderRepo
+}
+
+var _ domain.UnitOfWork = (*unitOfWork)(nil)
+var _ domain.TxRepositories = (*txRepositories)(nil)
+
+func NewUnitOfWork(transaction dao.OrderTransaction) domain.UnitOfWork {
+	return &unitOfWork{transaction: transaction}
+}
+
+func (u *unitOfWork) Do(ctx context.Context, fn func(domain.TxRepositories) error) error {
+	return u.transaction.Run(ctx, func(orders dao.OrderDAO, items dao.OrderItemDAO) error {
+		// 每次事务独立装配仓储，避免并发请求共享事务连接。
+		return fn(&txRepositories{order: NewOrderRepo(orders, items)})
+	})
+}
+
+func (r *txRepositories) Order() domain.OrderRepo {
+	return r.order
+}
+```
+
 ---
 
 ## 6. Service Layer (`internal/service/order_service.go`)
 
-Business rules + transaction boundary (depends only on `domain` and `pkg/tx`):
+Business rules + transaction boundary (depends only on `domain` and the standard library):
 
 ```go
 package service
@@ -350,7 +397,6 @@ import (
 	"context"
 
 	"<module>/internal/domain"
-	"<module>/internal/pkg/tx"
 )
 
 type OrderService interface {
@@ -358,17 +404,13 @@ type OrderService interface {
 }
 
 type orderService struct {
-	txManager tx.Manager
-	orderRepo domain.OrderRepo
+	uow domain.UnitOfWork
 }
 
 var _ OrderService = (*orderService)(nil)
 
-func NewOrderService(txManager tx.Manager, orderRepo domain.OrderRepo) OrderService {
-	return &orderService{
-		txManager: txManager,
-		orderRepo: orderRepo,
-	}
+func NewOrderService(uow domain.UnitOfWork) OrderService {
+	return &orderService{uow: uow}
 }
 
 func (s *orderService) CreateOrder(ctx context.Context, order *domain.Order) (int64, error) {
@@ -379,8 +421,8 @@ func (s *orderService) CreateOrder(ctx context.Context, order *domain.Order) (in
 	order.TotalCent = order.CalculateTotal()
 
 	var orderID int64
-	err := s.txManager.Transaction(ctx, func(txCtx context.Context) error {
-		id, err := s.orderRepo.Create(txCtx, order)
+	err := s.uow.Do(ctx, func(repos domain.TxRepositories) error {
+		id, err := repos.Order().Create(ctx, order)
 		if err != nil {
 			return err
 		}
@@ -470,7 +512,7 @@ func CreateOrderHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 
-		// Extract tenantID & userID from auth middleware context (never trust client body)
+		// 从鉴权中间件上下文提取 tenantID 与 userID（绝不信任客户端请求体）
 		tenantID, userID := extractAuth(r.Context())
 
 		l := logic.NewCreateOrderLogic(r.Context(), svcCtx)
@@ -493,14 +535,12 @@ Straight-line bottom-up wiring (`DAO -> Repo -> Service`), holding services as i
 ```go
 type ServiceContext struct {
 	Config       config.Config
-	OrderService service.OrderService // Interface type for easy logic testing
+	OrderService service.OrderService // 接口类型，方便 logic 层独立单测
 }
 
-txManager := tx.NewGormManager(gormDB)
-orderDAO := dao.NewOrderDAO(gormDB)
-orderItemDAO := dao.NewOrderItemDAO(gormDB)
-orderRepo := repo.NewOrderRepo(orderDAO, orderItemDAO)
-orderService := service.NewOrderService(txManager, orderRepo)
+transaction := dao.NewOrderTransaction(gormDB)
+uow := repo.NewUnitOfWork(transaction)
+orderService := service.NewOrderService(uow)
 ```
 
 ---
@@ -521,15 +561,36 @@ import (
 	"<module>/internal/service"
 )
 
-type noopTxManager struct{}
-
-func (noopTxManager) Transaction(ctx context.Context, fn func(context.Context) error) error {
-	return fn(ctx)
+type stubUnitOfWork struct {
+	repo      domain.OrderRepo
+	beginErr  error
+	commitErr error
+	calls     int
+	fnErr     error
 }
+
+var _ domain.UnitOfWork = (*stubUnitOfWork)(nil)
+var _ domain.TxRepositories = (*stubUnitOfWork)(nil)
+
+func (s *stubUnitOfWork) Do(_ context.Context, fn func(domain.TxRepositories) error) error {
+	s.calls++
+	if s.beginErr != nil {
+		return s.beginErr
+	}
+	s.fnErr = fn(s)
+	if s.fnErr != nil {
+		return s.fnErr
+	}
+	return s.commitErr
+}
+
+func (s *stubUnitOfWork) Order() domain.OrderRepo { return s.repo }
 
 type stubOrderRepo struct {
 	createFn func(ctx context.Context, o *domain.Order) (int64, error)
 }
+
+var _ domain.OrderRepo = (*stubOrderRepo)(nil)
 
 func (s stubOrderRepo) Create(ctx context.Context, o *domain.Order) (int64, error) {
 	return s.createFn(ctx, o)
@@ -542,48 +603,52 @@ func (s stubOrderRepo) FindByID(context.Context, int64, int64) (*domain.Order, e
 func TestOrderService_CreateOrder(t *testing.T) {
 	t.Parallel()
 
+	errBegin := errors.New("begin failed")
+	errWrite := errors.New("write failed")
+	errCommit := errors.New("commit failed")
 	tests := []struct {
-		name    string
-		order   *domain.Order
-		repoErr error
-		wantID  int64
-		wantErr error
+		name       string
+		empty      bool
+		beginErr   error
+		repoErr    error
+		commitErr  error
+		wantCalls  int
+		wantWrites int
+		wantID     int64
+		wantErr    error
 	}{
-		{
-			name:    "empty items rejected",
-			order:   &domain.Order{TenantID: 1, UserID: 10},
-			wantErr: domain.ErrOrderEmptyItems,
-		},
-		{
-			name: "valid order calculates total and persists",
-			order: &domain.Order{
-				TenantID: 1,
-				UserID:   10,
-				Items:    []domain.OrderItem{{SKU: "A1", Quantity: 2, PriceCent: 500}},
-			},
-			wantID: 42,
-		},
+		{name: "空商品明细应拒绝创建", empty: true, wantErr: domain.ErrOrderEmptyItems},
+		{name: "合法订单正确计算总价并落库", wantCalls: 1, wantWrites: 1, wantID: 42},
+		{name: "开启事务失败不写入", beginErr: errBegin, wantCalls: 1, wantErr: errBegin},
+		{name: "仓储错误返回给工作单元", repoErr: errWrite, wantCalls: 1, wantWrites: 1, wantErr: errWrite},
+		{name: "提交失败不返回订单号", commitErr: errCommit, wantCalls: 1, wantWrites: 1, wantErr: errCommit},
 	}
 
 	for _, tc := range tests {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			svc := service.NewOrderService(noopTxManager{}, stubOrderRepo{
-				createFn: func(_ context.Context, o *domain.Order) (int64, error) {
-					if o.TotalCent != 1000 {
-						t.Fatalf("unexpected total: %d", o.TotalCent)
-					}
-					return tc.wantID, tc.repoErr
-				},
-			})
-
-			gotID, err := svc.CreateOrder(context.Background(), tc.order)
-			if !errors.Is(err, tc.wantErr) {
-				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			ctx := t.Context()
+			order := &domain.Order{TenantID: 1, UserID: 10}
+			if !tc.empty {
+				order.Items = []domain.OrderItem{{SKU: "A1", Quantity: 2, PriceCent: 500}}
 			}
-			if gotID != tc.wantID {
-				t.Fatalf("id = %d, want %d", gotID, tc.wantID)
+			writes := 0
+			uow := &stubUnitOfWork{beginErr: tc.beginErr, commitErr: tc.commitErr}
+			uow.repo = stubOrderRepo{createFn: func(gotCtx context.Context, o *domain.Order) (int64, error) {
+				writes++
+				if gotCtx != ctx || o.TenantID != 1 || o.UserID != 10 || o.TotalCent != 1000 || o.Status != domain.OrderStatusPending {
+					t.Fatalf("请求上下文或落库字段异常: %+v", o)
+				}
+				return 42, tc.repoErr
+			}}
+
+			gotID, err := service.NewOrderService(uow).CreateOrder(ctx, order)
+			if !errors.Is(err, tc.wantErr) || gotID != tc.wantID {
+				t.Fatalf("CreateOrder = (%d, %v), want (%d, %v)", gotID, err, tc.wantID, tc.wantErr)
+			}
+			if uow.calls != tc.wantCalls || writes != tc.wantWrites || !errors.Is(uow.fnErr, tc.repoErr) {
+				t.Fatalf("事务次数=%d, 写入次数=%d, 回调错误=%v", uow.calls, writes, uow.fnErr)
 			}
 		})
 	}

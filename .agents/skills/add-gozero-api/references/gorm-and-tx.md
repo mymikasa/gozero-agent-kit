@@ -2,9 +2,11 @@
 
 Consult this reference whenever implementing or modifying `internal/dao/`, `internal/repo/`, or transactions in `internal/service/`.
 
-## 1. Context & Transaction Propagation
-- Every GORM operation in `internal/dao/` MUST start with `tx.GetDB(ctx, d.db)` (never bare `d.db` and never `context.Background()`).
-- Transactions MUST be opened in `internal/service/` via `txManager.Transaction(ctx, func(txCtx context.Context) error { ... })` and propagated via `txCtx`.
+## 1. Unit of Work (UoW)
+- Ordinary reads and independent single writes may use regular repositories. Single-table DAOs always use `d.db.WithContext(ctx)` with the injected connection. Keep transaction handles out of `ctx`.
+- The outermost service calls `uow.Do(ctx, func(repos domain.TxRepositories) error { ... })` for multi-table writes and other atomic operations. Pass the scoped repository interfaces and request `ctx` to helpers. Never use ordinary repositories, nest independent transactions or retain scoped repositories outside the callback.
+- Define interfaces in `domain` and implement the UoW in `repo`. The DAO transaction adapter uses `db.WithContext(ctx).Transaction(...)` to bind every DAO to one `txDB`. Build fresh repositories from these DAOs for each callback. One UoW covers one data source.
+- Return callback errors to trigger rollback. Check the error returned by `Do` before reporting success or returning an ID because commit can also fail.
 - **Forbidden inside a DB transaction callback**:
   - External HTTP / RPC calls
   - Publishing synchronous MQ messages (use outbox or post-commit hooks instead)
@@ -15,15 +17,15 @@ GORM's `Updates(structVal)` silently skips zero values (`0`, `""`, `false`).
 
 - **Forbidden**:
   ```go
-  db.Model(&model.OrderPO{}).Where("id = ?", id).Updates(&model.OrderPO{Status: 0})
+  d.db.WithContext(ctx).Model(&model.OrderPO{}).Where("id = ?", id).Updates(&model.OrderPO{Status: 0})
   ```
 - **Required** (pick one):
   ```go
-  // Option A: Explicit Select
-  db.Model(&model.OrderPO{}).Where("id = ?", id).Select("status").Updates(&model.OrderPO{Status: 0})
+  // 显式选择字段以保留零值
+  d.db.WithContext(ctx).Model(&model.OrderPO{}).Where("id = ?", id).Select("status").Updates(&model.OrderPO{Status: 0})
 
-  // Option B: Explicit map
-  db.Model(&model.OrderPO{}).Where("id = ?", id).Updates(map[string]any{"status": 0})
+  // 使用映射保留零值
+  d.db.WithContext(ctx).Model(&model.OrderPO{}).Where("id = ?", id).Updates(map[string]any{"status": 0})
   ```
 
 ## 3. Error Mapping & Handle-Once

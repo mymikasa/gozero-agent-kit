@@ -17,7 +17,7 @@ description: >-
 | 层级 | 优先级 | 纳入默认 `go test`？ | 测试重点与写法 |
 | :--- | :--- | :--- | :--- |
 | **`internal/domain/`** | **必测** | 是（零 IO） | 直接测试纯内存实体/值对象方法、状态流转规则与不变量。 |
-| **`internal/service/`** | **必测（核心）** | 是（零 IO） | 核心防线：通过 Stub/Mock 的 `domain.*Repo` 与空操作/报错 `tx.Manager`，覆盖业务校验、越权/跨租户隔离、幂等逻辑、错误映射与事务回滚路径。 |
+| **`internal/service/`** | **必测（核心）** | 是（零 IO） | 用 `domain.*Repo` 和 `domain.UnitOfWork` 替身验证业务校验、越权/跨租户隔离、幂等、错误映射。断言校验失败不进入工作单元、仓储错误传出回调、提交失败不返回成功结果。真实提交与回滚用集成测试验证。 |
 | **`internal/repo/`** | **有缓存/聚合时必测** | 是（零 IO） | 当存在 Redis 缓存或跨表组装时，注入 Stub `dao.*DAO` 接口（及内存/伪缓存），验证 `model <-> domain` 转换、缓存命中/未命中回填及缓存删除失败降级。 |
 | **`internal/logic/`** | **转换复杂时测** | 是（零 IO） | 向 `svc.ServiceContext` 注入 Stub `service.*Service` 接口，验证 `types <-> domain` 映射与错误透传。 |
 | **`internal/handler/`** | **协议层轻量测** | 是（零 IO） | 使用 `net/http/httptest`（`NewRequest` + `NewRecorder`）配合 Mock `ServiceContext`，验证 `httpx.Parse`、鉴权上下文提取、HTTP 状态码与响应 JSON。 |

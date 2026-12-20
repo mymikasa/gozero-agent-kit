@@ -98,7 +98,7 @@ linters:
             - pkg: "<your-module>/internal/model"
               desc: "service must use domain types, never DB model (PO)."
             - pkg: "gorm.io/gorm"
-              desc: "service must not import gorm (use internal/pkg/tx for transactions)."
+              desc: "service must not import gorm (use domain.UnitOfWork for transactions)."
 
         # 5. Repo layer: domain repository (no HTTP DTO / service / direct GORM)
         repo-layer:

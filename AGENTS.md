@@ -23,7 +23,7 @@
 
 ## 4. Golden References（接入真实业务仓库后替换为实际路径）
 - 标准接口全链路：`<internal/handler/order/... -> logic -> service -> repo -> dao>`
-- 事务透传封装：`<internal/pkg/tx/tx.go>`
+- 工作单元（UoW）参考路径见 `<internal/domain/unit_of_work.go>`、`<internal/repo/unit_of_work.go>` 和 `<internal/dao/order_transaction.go>`
 - 全局 `httpx` 错误映射：`<internal/pkg/errs/httpx_error.go>`
 - 历史遗留目录（**禁止模仿**）：`<如无可删除>`
 
